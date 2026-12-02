@@ -998,7 +998,7 @@ void mc68ez328_device::csa_w(offs_t offset, u16 data, u16 mem_mask)
 	LOGMASKED(LOG_CS_SEL, "%s:        Bus Width: %d Bits\n", machine().describe_context(), BIT(data, CS_BSW_BIT) ? 16 : 8);
 	LOGMASKED(LOG_CS_SEL, "%s:        Delay /LWE and /UWE for Flash: %s\n", machine().describe_context(), BIT(data, CS_FLASH_BIT) ? "Yes" : "No");
 	LOGMASKED(LOG_CS_SEL, "%s:        Read-Only: %d\n", machine().describe_context(), BIT(data, CS_RO_BIT));
-	m_csa = data;
+	COMBINE_DATA(&m_csa);
 }
 
 u16 mc68ez328_device::csa_r()
@@ -1021,7 +1021,7 @@ void mc68ez328_device::csb_w(offs_t offset, u16 data, u16 mem_mask)
 	LOGMASKED(LOG_CS_SEL, "%s:        Read-Only for Protected Block: %d\n", machine().describe_context(), BIT(data, CS_ROP_BIT));
 	LOGMASKED(LOG_CS_SEL, "%s:        Supervisor-Only for Protected Block: %d\n", machine().describe_context(), BIT(data, CS_SOP_BIT));
 	LOGMASKED(LOG_CS_SEL, "%s:        Read-Only: %d\n", machine().describe_context(), BIT(data, CS_RO_BIT));
-	m_csb = data;
+	COMBINE_DATA(&m_csb);
 }
 
 u16 mc68ez328_device::csb_r()
@@ -1044,7 +1044,7 @@ void mc68ez328_device::csc_w(offs_t offset, u16 data, u16 mem_mask)
 	LOGMASKED(LOG_CS_SEL, "%s:        Read-Only for Protected Block: %d\n", machine().describe_context(), BIT(data, CS_ROP_BIT));
 	LOGMASKED(LOG_CS_SEL, "%s:        Supervisor-Only for Protected Block: %d\n", machine().describe_context(), BIT(data, CS_SOP_BIT));
 	LOGMASKED(LOG_CS_SEL, "%s:        Read-Only: %d\n", machine().describe_context(), BIT(data, CS_RO_BIT));
-	m_csc = data;
+	COMBINE_DATA(&m_csc);
 }
 
 u16 mc68ez328_device::csc_r()
@@ -1069,7 +1069,7 @@ void mc68ez328_device::csd_w(offs_t offset, u16 data, u16 mem_mask)
 	LOGMASKED(LOG_CS_SEL, "%s:        Read-Only for Protected Block: %d\n", machine().describe_context(), BIT(data, CS_ROP_BIT));
 	LOGMASKED(LOG_CS_SEL, "%s:        Supervisor-Only for Protected Block: %d\n", machine().describe_context(), BIT(data, CS_SOP_BIT));
 	LOGMASKED(LOG_CS_SEL, "%s:        Read-Only: %d\n", machine().describe_context(), BIT(data, CS_RO_BIT));
-	m_csd = data;
+	COMBINE_DATA(&m_csd);
 }
 
 u16 mc68ez328_device::csd_r()
