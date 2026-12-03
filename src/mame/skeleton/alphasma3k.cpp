@@ -36,6 +36,7 @@ Two version updaters known:
 
 #include "emu.h"
 #include "cpu/m68000/m68000.h"
+#include "machine/intelfsh.h"
 #include "machine/mc68328.h"
 #include "machine/nvram.h"
 #include "video/hd44780.h"
@@ -134,7 +135,7 @@ public:
 		, m_lcdc(*this, "ks0066_%u", 0U)
 		, m_nvram(*this, "nvram")
 		, m_nvram_base(*this, "nvram", RAM_SIZE, ENDIANNESS_BIG)
-		, m_flash_base(*this, "flash", ROM_SIZE, ENDIANNESS_BIG)
+		, m_flash(*this, "flash")
 		, m_keyboard(*this, "COL.%u", 0)
 		, m_applet(*this, "applet")
 		, m_usb(*this, "usb")
@@ -148,12 +149,12 @@ public:
 	void init_empty_ram(nvram_device &nvram, void *base, size_t size)
 	{
 		memset(base, 0, size);
-		memcpy(base, memregion("maincpu")->base(), 0x400);
-	}
-
-	void init_empty_flash(nvram_device &nvram, void *base, size_t size)
-	{
-		memcpy(base, memregion("maincpu")->base(), size);
+		// The "flash" region is byte-wide in CPU (big-endian) order; the RAM
+		// share holds native 16-bit words. Copy the vectors word by word.
+		uint8_t const *const flash = memregion("flash")->base();
+		uint16_t *const ram = static_cast<uint16_t *>(base);
+		for (unsigned i = 0; i < 0x400 / 2; i++)
+			ram[i] = get_u16be(flash + i * 2);
 	}
 
 protected:
@@ -161,7 +162,7 @@ protected:
 	required_device_array<ks0066_device, 2> m_lcdc;
 	required_device<nvram_device> m_nvram;
 	memory_share_creator<uint16_t> m_nvram_base;
-	memory_share_creator<uint16_t> m_flash_base;
+	required_device<micron_mt28f008b3b_device> m_flash;
 	required_ioport_array<16> m_keyboard;
 	required_device<alphasmart_applet_device> m_applet;
 	required_device<alphasmart_usb_device> m_usb;
@@ -174,6 +175,9 @@ protected:
 	void install_applet();
 	void alphasmart_palette(palette_device &palette) const;
 	virtual uint32_t screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect);
+
+	uint16_t flash_r(offs_t offset, uint16_t mem_mask);
+	void flash_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 
 	uint8_t kb_r();
 	uint8_t kb_matrixh_r();
@@ -233,11 +237,9 @@ void alphasmart3k_state::install_applet()
 	uint8_t const *src = m_applet->data();
 	uint16_t const id = get_u16be(src + APPLET_ID_OFFSET);
 
-	// Flash is stored as native uint16_t words. The applet file is big-endian.
-	auto const read_flash_long = [this](uint32_t offset)
-	{
-		return (uint32_t(m_flash_base[offset / 2]) << 16) | m_flash_base[offset / 2 + 1];
-	};
+	// The flash array is byte-addressed in CPU (big-endian) order, like the applet file.
+	uint8_t *const flash = m_flash->base();
+	auto const read_flash_long = [flash](uint32_t offset) { return get_u32be(flash + offset); };
 
 	bool already_installed = false;
 	uint32_t offset = APPLETS_BEGIN;
@@ -251,12 +253,12 @@ void alphasmart3k_state::install_applet()
 		if (read_flash_long(offset + installed_size - 4) != APPLET_MAGIC_END)
 			break;
 
-		if (installed_size >= APPLET_MIN_SIZE && m_flash_base[(offset + APPLET_ID_OFFSET) / 2] == id)
+		if (installed_size >= APPLET_MIN_SIZE && get_u16be(flash + offset + APPLET_ID_OFFSET) == id)
 		{
 			uint32_t i = 0;
 			if (installed_size == sz)
-				while (i < sz && m_flash_base[(offset + i) / 2] == get_u16be(src + i))
-					i += 2;
+				while (i < sz && flash[offset + i] == src[i])
+					i++;
 
 			if (i != sz)
 			{
@@ -282,8 +284,8 @@ void alphasmart3k_state::install_applet()
 		return;
 	}
 
-	for (uint32_t i = 0; i < sz; i += 2)
-		m_flash_base[(offset + i) / 2] = get_u16be(src + i);
+	// Direct array write: models a programmed part, not a guest program sequence.
+	std::copy_n(src, sz, flash + offset);
 	logerror("alphasmart: installed applet at flash+0x%06X size 0x%X\n", offset, sz);
 }
 
@@ -309,10 +311,28 @@ void alphasmart3k_state::machine_reset()
 void alphasmart3k_state::main_map(address_map &map)
 {
 	map(0x0000'0000, 0x0003'ffff).ram().share("nvram");
-	// Flash programming is not emulated. The image loader writes directly
-	// to the backing share, while guest command writes leave it intact.
-	map(0x0040'0000, 0x004f'ffff).readonly().nopw().share("flash");
+	// Intel 28F008B3 bottom boot (8-bit) on CSA; 16-bit accesses are split into
+	// two byte cycles, high byte at the even address.
+	map(0x0040'0000, 0x004f'ffff).rw(FUNC(alphasmart3k_state::flash_r), FUNC(alphasmart3k_state::flash_w));
 	map(0x0060'0000, 0x0060'0000).rw(FUNC(alphasmart3k_state::kb_matrixh_r), FUNC(alphasmart3k_state::kb_matrixh_w));
+}
+
+uint16_t alphasmart3k_state::flash_r(offs_t offset, uint16_t mem_mask)
+{
+	uint16_t data = 0;
+	if (ACCESSING_BITS_8_15)
+		data |= uint16_t(m_flash->read(offset * 2)) << 8;
+	if (ACCESSING_BITS_0_7)
+		data |= m_flash->read(offset * 2 + 1);
+	return data;
+}
+
+void alphasmart3k_state::flash_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	if (ACCESSING_BITS_8_15)
+		m_flash->write(offset * 2, data >> 8);
+	if (ACCESSING_BITS_0_7)
+		m_flash->write(offset * 2 + 1, data & 0xff);
 }
 
 INPUT_CHANGED_MEMBER(alphasmart3k_state::kb_irq)
@@ -620,7 +640,7 @@ void alphasmart3k_state::alphasmart3k(machine_config &config)
 	PALETTE(config, "palette", FUNC(alphasmart3k_state::alphasmart_palette), 2);
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0).set_custom_handler(FUNC(alphasmart3k_state::init_empty_ram));
-	NVRAM(config, "flash", nvram_device::DEFAULT_ALL_1).set_custom_handler(FUNC(alphasmart3k_state::init_empty_flash));
+	MICRON_MT28F008B3B(config, m_flash); // default contents from the "flash" region
 	ALPHASMART_APPLET(config, m_applet);
 	ALPHASMART_USB(config, m_usb);
 	m_usb->irq_callback().set(m_maincpu, FUNC(mc68328_base_device::irq5_w));
@@ -629,7 +649,7 @@ void alphasmart3k_state::alphasmart3k(machine_config &config)
 // ROM definitions
 
 ROM_START( asma3k )
-	ROM_REGION( ROM_SIZE, "maincpu", ROMREGION_ERASEFF )
+	ROM_REGION( ROM_SIZE, "flash", ROMREGION_ERASEFF )
 	ROM_LOAD( "smallos3krom.os3kos", SMALLOS_BEGIN, 0x0'3A96, CRC(dbf15afb) SHA1(8c3e631e877b85f453f05905036735c89404a308) )
 	ROM_LOAD( "os3krom.os3kos",      FULLOS_BEGIN,  0x4'0000, CRC(66de6a17) SHA1(7d800836ca69479b9bb05612d138f9c10428a262) )
 	ROM_CONTINUE(                    0x4000, 0x3BF0 )
