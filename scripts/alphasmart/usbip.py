@@ -292,7 +292,7 @@ class Export:
 async def run(args):
     reader, writer = await asyncio.open_connection(args.mame_host, args.mame_port)
     chip = Chip(reader, writer)
-    await chip.request(1)
+    await chip.request(7 if args.recovery else 1)
     export = Export(chip)
     await export.discover()
     if args.probe:
@@ -366,6 +366,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mame-host', default='127.0.0.1')
     parser.add_argument('--mame-port', type=int, default=13240)
+    parser.add_argument('--recovery', action='store_true', help='power-only cable attach for SmallROM; defer bus reset until SoftConnect (requires packet operation 7)')
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=3240)
     parser.add_argument('--attach', action='store_true', help='import locally and re-import after firmware mode changes (requires vhci sysfs access)')

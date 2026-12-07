@@ -23,6 +23,27 @@ struct bus {
     uint8_t data() {start();assert(write(0x35));auto v=read(true);stop();return v;}
 };
 int main() {
+    // Recovery firmware waits for an inactive INT before probing the cable.
+    // Applying VBUS must not manufacture a bus-reset IRQ and deadlock that
+    // probe. The subsequent host reset must still signal RESET normally.
+    {
+        bus recovery;
+        recovery.chip.cable_attach();
+        assert(recovery.chip.vbus && recovery.chip.irq_r());
+        assert(!recovery.chip.connected() && recovery.chip.interrupts==0);
+        recovery.command(0xf3);recovery.data(0x91);
+        assert(recovery.chip.connected() && recovery.chip.irq_r());
+        recovery.chip.reset(true);
+        assert(!recovery.chip.irq_r() && recovery.chip.interrupts==0x4000);
+        assert(recovery.chip.connected());
+    }
+    {
+        bus mainrom;
+        mainrom.command(0xf3);mainrom.data(0x91);
+        mainrom.chip.cable_attach();
+        assert(mainrom.chip.connected() && mainrom.chip.mode==0x91);
+        assert(mainrom.chip.irq_r());
+    }
     bus b;
     b.command(0xd1);b.data(0x80);assert(b.chip.address==0x80);
     b.command(0xf3);b.start();assert(b.write(0x34));assert(b.write(0x91));assert(b.write(3));b.stop();

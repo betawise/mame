@@ -98,7 +98,8 @@ private:
 			switch (op)
 			{
 			case 0: data[0] = chip.vbus; data[1] = chip.connected(); data[2] = chip.enable; data[3] = chip.address; count = 4; break;
-			case 1: chip.vbus = true; chip.reset(true); count = 0; break;
+			// Preserve the legacy combined attach/reset for existing peers.
+			case 1: chip.cable_attach(); chip.reset(true); count = 0; break;
 			case 2: chip.reset(true); count = 0; break;
 			case 3: case 4: case 5:
 				if (op == 5) count = 8;
@@ -108,6 +109,9 @@ private:
 				if (op != 5 || status) count = 0;
 				break;
 			case 6: chip.vbus = false; count = 0; break;
+			// SmallROM polls inactive INT before probing cable presence.
+			// It needs power-only attach, then a host reset after SoftConnect.
+			case 7: chip.cable_attach(); count = 0; break;
 			default: status = 3; count = 0; break;
 			}
 			update_irq();

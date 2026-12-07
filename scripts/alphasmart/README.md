@@ -137,8 +137,8 @@ with five big-endian uint32 values:
 | endpoint | USB endpoint number 0–3 | same |
 | payload length | 0–8 bytes | 0–8 bytes |
 
-Payload follows the header. Operations are state=0, cable attach=1,
-bus reset=2, SETUP=3, OUT=4, IN=5, cable detach=6. State replies contain
+Payload follows the header. Operations are state=0, legacy cable attach plus bus reset=1,
+bus reset=2, SETUP=3, OUT=4, IN=5, cable detach=6, power-only cable attach=7. State replies contain
 four bytes: VBUS present, SoftConnect active with VBUS, endpoint enable,
 and address/enable register. SETUP must contain eight bytes on endpoint zero.
 IN requests have no payload and return one packet, including a zero-length
@@ -167,3 +167,39 @@ Register reference: Philips, *PDIUSBD11 USB device with serial interface*,
 product specification, 22 July 1999, especially endpoint mapping on page 3 and
 command/register definitions on pages 5–10. USB/IP framing follows the
 [Linux kernel protocol documentation](https://docs.kernel.org/usb/usbip_protocol.html).
+
+## SmallROM recovery regression
+
+Boot a fresh AS3000 3.01 with no applets, hold comma/period/slash/Right Shift
+across reset, release at the password prompt, and enter `ernie` using native
+matrix input. The following test automates that sequence and waits for the
+exact DDRAM recovery screen before attaching the virtual cable:
+
+```sh
+python3 tests/alphasmart/recovery.py --rompath ../mame/roms
+```
+
+The ROM directory must contain `asma3k/smallos3krom.os3kos` and
+`asma3k/os3krom.os3kos`; their reviewed SHA256 identities are checked. All flash,
+RAM, config and logs are disposable temporary files. The test checks direct-mode
+`081e:bd01` descriptors and the Manager `01` -> `02 20` handshake without kernel
+USB/IP import. Use `--normal` to check main-ROM `081e:bd04` enumeration instead.
+No bootstrap, flash programming, applet or model-based screen recognition is used.
+On failure the test prints PC and GPIO samples with its exact DDRAM transcript.
+
+For SmallROM, start the bridge with `--recovery` (also compatible with `--attach`
+and `--probe`). This selects power-only cable attach, packet operation 7, without
+asserting a USB RESET interrupt. Legacy operation 1 retains its combined
+attach/reset behavior for existing main-ROM peers. SmallROM polls PF1 (D11 INT) before probing cable presence;
+asserting RESET at attach holds this active-low input low and prevents USB
+initialization. The recovery bridge sends the separate bus-reset operation 2 only after
+SoftConnect. Both modes preserve controller settings and I2C line state at
+attachment; power-only attach does not reset them.
+
+2026-12-01 result: PASS on fresh no-applets AS3000 3.01: recovery enumerated as
+081e:bd01 and completed Manager 01 -> 02 20; normal main-ROM enumeration remained
+081e:bd04. The C++ D11 regression and both USB/IP unit tests also passed.
+Pre-fix recovery stalled with PF_DATA=01 (PF1 low), PE_DIR=07/PE_DATA=00,
+and PCs in 400C20/400C3A and the 402156 cable-poll loop. These transport tests
+exercise original firmware; they do not validate flash programming, which the
+AS3000 driver still does not emulate.

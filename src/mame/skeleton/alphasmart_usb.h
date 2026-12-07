@@ -27,6 +27,13 @@ public:
 	bool connected() const { return vbus && (mode & 0x10); }
 	int irq_r() const { return interrupts == 0; }
 	int sda_r() const { return m_sda && m_slave_sda; }
+	void cable_attach()
+	{
+		// VBUS presence is not a controller or bus reset. Keep the mode
+		// and I2C line state already programmed by main-ROM firmware.
+		// A host bus reset is a separate, later event after SoftConnect.
+		vbus = true;
+	}
 	void reset(bool bus = false)
 	{
 		ep = {}; address = enable = 0;
