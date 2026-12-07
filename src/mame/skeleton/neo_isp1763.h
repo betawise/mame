@@ -27,6 +27,7 @@ public:
         m_hc_addr=0;m_ep_select=0x20;m_dma_ep=0;
         m_host_irq=m_host_enable=0;m_device_irq=m_device_enable=0;
         m_unlocked=true;m_regs[0x80/2]=0x001e;
+        m_regs[0xe4/2]=0x8086; // OTG reset: peripheral selected, pull-downs enabled
         m_regs[0xD4/2]=0x0040; // HC CLK_READY after reset
         m_regs[0xb2/2]=0xffff; // ATL PTDs skipped until armed
         m_regs[0xac/2]=0xffff; // INT
@@ -44,6 +45,12 @@ public:
         case 0x70:return u16(chip_id);
         case 0x72:return u16(chip_id>>16);
         case 0x00:return m_regs[0];
+        case 0x0c:return u16((m_regs[0x0c/2]&~0x100U) |
+            ((m_vbus && (m_regs[0xe4/2]&0x400U))?0x100U:0U));
+        case 0xe4:case 0xe6:return m_regs[0xe4/2];
+        case 0x04:return m_ep[ep_index()].capacity;
+        case 0x08:return m_ep[ep_index()].type;
+        case 0x28:return m_ep[ep_index()].control;
         case 0xB0:{const u16 done=m_atl_done;m_atl_done=0;return done;}
         case 0xA0: {
             // ISP1763A Rev04 PORTSC1 LS[1:0] (bits 11:10) report
@@ -66,7 +73,7 @@ public:
         case 0x1a:return u16(m_device_irq>>16);
         case 0x20:return dc_transfer(0,false);
         case 0x1c:return m_ep[ep_index()].length;
-        case 0x1e:return m_ep[ep_index()].ready?1:0;
+        case 0x1e:return ep_index()<2 || ep_index()==16 ? 0xffff : (m_ep[ep_index()].ready?1:0);
         case 0x2c:return m_ep_select;
         case 0x58:return m_dma_ep;
         case 0xb8:return 0; // SW_RESET bits self-clear
@@ -78,6 +85,15 @@ public:
         auto merge=[&](u16 &v){v=u16((v&~mask)|(data&mask));};
         switch(offset){
         case 0x70:case 0x72:return; // read-only silicon ID
+        case 0xe4:m_regs[0xe4/2]|=(data&mask);return;
+        case 0xe6:m_regs[0xe4/2]&=~(data&mask);return;
+        case 0x0c: {
+            const u16 valid=0x02fc; // reserved bits and VBUSSTAT are not writable
+            const u16 allowed=mask&valid;
+            m_regs[0x0c/2]=u16((m_regs[0x0c/2]&~allowed)|(data&allowed));return;
+        }
+        case 0x84:m_regs[0x84/2]=data&mask&0x009f;return;
+        case 0x08:m_ep[ep_index()].type=data&mask&0x1f;return;
         // Reuse Dana's status-stage ownership: CPU readback may change now,
         // but the USB wire address changes only after EP0 status IN ACK.
         case 0x00:merge(m_regs[0]);m_requested_address=u8(m_regs[0]&0x7f);
@@ -130,15 +146,18 @@ public:
         case 0x1a:clear32(m_device_irq,data,mask,true);return;
         case 0x2c:m_ep_select=u8(data&0x2f);m_ep[ep_index()].cursor=0;return;
         case 0x58:m_dma_ep=u8(data&0x0f);return;
-        case 0x1c:merge(m_ep[ep_index()].length);return;
+        case 0x1c: {
+            auto &ep=m_ep[ep_index()];merge(ep.length);ep.cursor=0;ep.length_set=true;return;
+        }
         case 0x20:dc_transfer(data,true);return;
         case 0x28: {
             u16 const v=data&mask;
             auto &ep=m_ep[ep_index()];
-            if(v&0x10){ep.length=0;ep.cursor=0;ep.ready=false;}
+            if(v&0x10){ep.length=0;ep.cursor=0;ep.ready=false;ep.length_set=false;}
+            ep.halted=bool(v&1);
+            ep.control=v&7; // STALL, STATUS and DSEN; command bits self-clear
             if(v&0x08)ep.ready=true; // VENDP validates IN bank
-            if(v&0x01)ep.halted=true;
-            m_regs[offset/2]=v&0x1f;return;
+            return;
         }
         case 0x04: {
             u16 const size=data&0x7ff;
@@ -155,6 +174,7 @@ public:
     bool inject_out(u8 endpoint,const u8 *bytes,u16 count) {
         if(endpoint>=m_ep.size()||!bytes)return false;
         auto &ep=m_ep[endpoint];
+        if(endpoint>1 && endpoint!=16 && !(ep.type&8))return false;
         if(ep.halted||ep.ready||!ep.capacity||count>ep.capacity)return false;
         if(ep.base+count>m_dc_ram.size())return false;
         std::copy_n(bytes,count,m_dc_ram.begin()+ep.base);
@@ -165,14 +185,15 @@ public:
     bool take_in(u8 endpoint,u8 *bytes,u16 &count) {
         if(endpoint>=m_ep.size()||!bytes)return false;
         auto &ep=m_ep[endpoint];
+        if(endpoint>1 && !(ep.type&8))return false;
         if(!ep.ready||ep.halted||ep.length>count)return false;
         std::copy_n(m_dc_ram.begin()+ep.base,ep.length,bytes);
-        count=ep.length;ep.ready=false;ep.length=0;ep.cursor=0;
+        count=ep.length;ep.ready=false;ep.length=0;ep.cursor=0;ep.length_set=false;
         m_device_irq |= endpoint==16?u32(1)<<8:u32(1)<<(10+endpoint);
         return true;
     }
     bool irq() const {
-        return bool((m_device_irq&m_device_enable) ||
+        return bool(((m_regs[0x0c/2]&8) && (m_device_irq&m_device_enable)) ||
             (m_host_irq&m_host_enable && (m_regs[0xb6/2]&1)));
     }
     // No port reports a connected function unless the user mounted a printer.
@@ -297,15 +318,17 @@ public:
         if(op==0x10) {
             if(!in)return {handshake::pid_error,0};
             const std::array<u8,8> status{
-                u8(m_vbus),u8(m_regs[0x0c/2]),m_device_address,
+                u8(m_vbus),u8(connected()),m_device_address,
                 u8(0),u8(0),u8(irq()),u8(m_suspended),u8(0)};
             std::copy(status.begin(),status.end(),in);
             return {handshake::ack,8};
         }
-        if(!m_vbus || !(m_regs[0x0c/2]&1))return {handshake::timeout,0};
+        if(!m_vbus || !connected())return {handshake::timeout,0};
         if(op==3){m_device_address=m_requested_address=0;
             m_address_pending=false;m_regs[0]=0;
-            for(auto &ep:m_ep){ep.length=ep.cursor=0;ep.ready=false;ep.halted=false;}
+            for(auto &ep:m_ep){ep.length=ep.cursor=0;ep.ready=false;ep.halted=false;
+                ep.control=0;ep.type=0;ep.length_set=false;}
+            m_device_enable&=1; // only reset interrupt enable survives bus reset
             m_device_irq|=1;return {handshake::ack,0};}
         if(op==4){m_regs[0x74/2]=u16((m_regs[0x74/2]+1)&0x7ff);
             return {handshake::ack,0};}
@@ -316,12 +339,30 @@ public:
         if(endpoint>7)return {handshake::stall,0};
         if(op==7){
             if(endpoint||length!=8||!out)return {handshake::stall,0};
+            for(unsigned i=0;i<2;++i){auto &ep=m_ep[i];ep.length=ep.cursor=0;
+                ep.ready=ep.halted=ep.length_set=false;ep.control=0;}
+            m_ep[16].ready=false;
             return inject_out(16,out,length)?reply{handshake::ack,length}:reply{handshake::nak,0};
         }
         if(op==8){
-            if(!out)return {handshake::pid_error,0};
-            return inject_out(u8(endpoint*2),out,length)?reply{handshake::ack,length}:reply{handshake::nak,0};
+            if(!out && length)return {handshake::pid_error,0};
+            if(endpoint==0) {
+                if(!length && (m_ep[0].control&2)) {
+                    m_ep[0].control&=~2;return {handshake::ack,0};
+                }
+                if(!(m_ep[0].control&4))return {handshake::nak,0};
+            }
+            if(m_ep[endpoint*2].halted)return {handshake::stall,0};
+            static const u8 empty=0;
+            return inject_out(u8(endpoint*2),out?out:&empty,length)?reply{handshake::ack,length}:reply{handshake::nak,0};
         }
+        if(m_ep[endpoint*2+1].halted)return {handshake::stall,0};
+        if(endpoint==0 && (m_ep[1].control&2)) {
+            m_ep[1].control&=~2;
+            if(m_address_pending){m_device_address=m_requested_address;m_address_pending=false;}
+            return {handshake::ack,0}; // hardware status handshake does not interrupt
+        }
+        if(endpoint==0 && !(m_ep[1].control&4))return {handshake::nak,0};
         u16 received=length;
         if(!in || !take_in(u8(endpoint*2+1),in,received))
             return {handshake::nak,0};
@@ -339,7 +380,10 @@ public:
     u16 host_memory_address() const {return m_hc_addr;}
     std::size_t host_size() const {return m_host_ram.size();}
 private:
-    struct endpoint_state { u16 base=0,capacity=64,length=0,cursor=0;bool ready=false,halted=false; };
+    struct endpoint_state {
+        u16 base=0,capacity=64,length=0,cursor=0,type=0,control=0;
+        bool ready=false,halted=false,length_set=false;
+    };
     std::array<u16,0x80>m_regs{};
     std::array<u8,host_ram_size>m_host_ram{};
     std::array<u8,device_ram_size>m_dc_ram{};
@@ -355,6 +399,7 @@ private:
     bool m_address_pending=false,m_root_reset_pending=false;
     u32 m_ms=0,m_root_reset_until=0;
     u16 m_atl_done=0;
+    bool connected() const {return (m_regs[0xe4/2]&0x81)==0x81 && (m_regs[0]&0x80);}
     std::size_t ep_index() const {return (m_ep_select&0x20)?16:std::size_t(m_ep_select&0x0f);}
     bool resize_endpoint(std::size_t which,u16 size){
         std::size_t total=0;
@@ -411,7 +456,7 @@ private:
         const std::size_t p=ep.base+ep.cursor;
         if(p+1>=m_dc_ram.size())return 0xffff;
         const u16 result=u16(m_dc_ram[p])|(u16(m_dc_ram[p+1])<<8);
-        if(wr){m_dc_ram[p]=u8(value);m_dc_ram[p+1]=u8(value>>8);ep.length=std::max<u16>(ep.length,u16(ep.cursor+2));}
+        if(wr){m_dc_ram[p]=u8(value);m_dc_ram[p+1]=u8(value>>8);if(!ep.length_set)ep.length=std::max<u16>(ep.length,u16(ep.cursor+2));}
         ep.cursor=u16(ep.cursor+2);
         return result;
     }
@@ -419,7 +464,7 @@ private:
         switch(offset){
             case 0x00:case 0x04:case 0x08:case 0x0c:case 0x10:
             case 0x24:case 0x28:case 0x2c:case 0x30:case 0x34:case 0x38:
-            case 0x58:case 0x74:case 0x78:case 0x7c:case 0x80:
+            case 0x84:case 0x58:case 0x74:case 0x78:case 0x7c:case 0x80:
             case 0x88:case 0x8c:case 0x90:case 0x94:case 0x98:
             case 0x9c:case 0xa0:case 0xa2:case 0xa4:case 0xa6:
             case 0xb0:case 0xb2:case 0xb4:case 0xb6:case 0xba:
