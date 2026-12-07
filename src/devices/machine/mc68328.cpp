@@ -1242,6 +1242,11 @@ void mc68328_base_device::irq5_w(int state)
 	set_interrupt_line(INT_IRQ5, state);
 }
 
+void mc68328_base_device::keyboard_irq_w(int state)
+{
+	set_interrupt_line(INT_KB, state);
+}
+
 u8 mc68328_base_device::irq_callback(offs_t offset)
 {
 	return m_ivr | offset;

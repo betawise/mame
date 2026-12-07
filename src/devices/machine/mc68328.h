@@ -129,6 +129,7 @@ public:
 	}
 
 	void irq5_w(int state);
+	void keyboard_irq_w(int state);
 
 protected:
 	mc68328_base_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock);

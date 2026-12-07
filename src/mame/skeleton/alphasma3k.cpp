@@ -317,8 +317,12 @@ void alphasmart3k_state::main_map(address_map &map)
 
 INPUT_CHANGED_MEMBER(alphasmart3k_state::kb_irq)
 {
-	// IRQ on every key transition
-	m_maincpu->set_input_line(M68K_IRQ_4, HOLD_LINE);
+	// Route keyboard level through the SoC's pending/mask logic. A direct
+	// CPU HOLD_LINE left stale IRQ4 requests during polled SmallROM input.
+	bool pressed = false;
+	for (auto &column : m_keyboard)
+		pressed |= column->read() != 0xff;
+	m_maincpu->keyboard_irq_w(pressed);
 }
 
 uint8_t alphasmart3k_state::kb_r()
