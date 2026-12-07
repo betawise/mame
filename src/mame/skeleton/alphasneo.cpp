@@ -387,14 +387,14 @@ void alphasneo_state::vz_w(offs_t offset,u16 data,u16 mask) {
     if(mask&0xff00)vz_write8(r,data>>8);
     if(mask&0x00ff)vz_write8(r+1,data&0xff);
 }
+// Absolute-short Fxxx operands are sign-extended to FFFFFxxx by the CPU.
+// Low 0000Fxxx addresses remain SRAM, including System 3 dialog state.
 u16 alphasneo_state::ram_r(offs_t offset,u16 mask) {
     u32 a=offset<<1;
-    if(a>=0x0000f000 && a<0x00010000)return vz_r((a-0xf000)>>1,mask);
     return (u16(m_sram[a])<<8)|m_sram[a+1];
 }
 void alphasneo_state::ram_w(offs_t offset,u16 data,u16 mask) {
     u32 a=offset<<1;
-    if(a>=0x0000f000 && a<0x00010000) {vz_w((a-0xf000)>>1,data,mask);return;}
     if(mask&0xff00)m_sram[a]=data>>8;
     if(mask&0x00ff)m_sram[a+1]=data&0xff;
 }
