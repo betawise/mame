@@ -313,6 +313,9 @@ void alphasmart3k_state::main_map(address_map &map)
 	// to the backing share, while guest command writes leave it intact.
 	map(0x0040'0000, 0x004f'ffff).readonly().nopw().share("flash");
 	map(0x0060'0000, 0x0060'0000).rw(FUNC(alphasmart3k_state::kb_matrixh_r), FUNC(alphasmart3k_state::kb_matrixh_w));
+	// Undecoded aperture used by the SmallROM recovery diagnostic. Let the
+	// DragonBall bus monitor create a real CPU exception/frame, not a ROM patch.
+	map(0x3000'0000, 0x3000'ffff).rw(m_maincpu, FUNC(mc68328_base_device::bus_timeout_r), FUNC(mc68328_base_device::bus_timeout_w));
 }
 
 INPUT_CHANGED_MEMBER(alphasmart3k_state::kb_irq)

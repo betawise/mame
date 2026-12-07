@@ -738,6 +738,24 @@ void mc68ez328_device::register_state_save()
 void mc68328_base_device::scr_w(u8 data) // 0x000
 {
 	LOGMASKED(LOG_SCR, "%s: scr_w: SCR = %02x\n", machine().describe_context(), data);
+	// Status bits are write-one-to-clear; bits 4/3/2/0 are controls.
+	m_scr = (m_scr & 0xe0 & ~data) | (data & 0x1d);
+}
+
+u16 mc68328_base_device::bus_timeout_r()
+{
+	if (!machine().side_effects_disabled() && (m_scr & SCR_BETEN))
+	{
+		m_scr |= SCR_BETO;
+		eat_cycles(128);
+		trigger_bus_error();
+	}
+	return 0xffff;
+}
+
+void mc68328_base_device::bus_timeout_w(u16 data)
+{
+	bus_timeout_r();
 }
 
 u8 mc68328_base_device::scr_r() // 0x000
