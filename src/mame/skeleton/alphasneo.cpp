@@ -612,13 +612,14 @@ void alphasneo_state::asneo(machine_config &cfg) {
     NEO_VZ_CPU(cfg,m_cpu,33'000'000);
     m_cpu->set_addrmap(AS_PROGRAM,&alphasneo_state::mem_map);
     m_cpu->set_addrmap(m68000_base_device::AS_CPU_SPACE,&alphasneo_state::cpu_space_map);
-    screen_device &screen(SCREEN(cfg,"screen",SCREEN_TYPE_LCD));
+    screen_device &screen(SCREEN(cfg,"screen").set_lcd());
     screen.set_refresh_hz(60);
     // Data Image module: two 132-column ST7565-compatible controllers.
     // The dies are under epoxy; ST7565R is a protocol-compatible provisional ID.
     ST7565R(cfg,m_lcd[0]);
     ST7565R(cfg,m_lcd[1]);
-    screen.set_size(264,64);
+    // COM0..63 scroll; COMS is the independent page-8 bottom row.
+    screen.set_size(264,65);
     screen.set_visarea_full();
     screen.set_screen_update(FUNC(alphasneo_state::screen_update));
     screen.set_palette("palette");
