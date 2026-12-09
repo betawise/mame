@@ -42,7 +42,7 @@ Two version updaters known:
 #include "emupal.h"
 #include "screen.h"
 #include "softlist_dev.h"
-#include "util/multibyte.h"
+#include "alphasmart_applet.h"
 #include "alphasmart_usb_socket.h"
 
 static const uint32_t SMALLOS_BEGIN = 0x00'0000;
@@ -52,75 +52,18 @@ static const uint32_t APPLETS_END   = FULLOS_BEGIN;
 static const uint32_t ROM_SIZE      = 0x10'0000;
 static const uint32_t RAM_SIZE      = 0x04'0000;
 
-static constexpr uint32_t APPLET_ID_OFFSET = 0x14;
-static constexpr uint32_t APPLET_MIN_SIZE = APPLET_ID_OFFSET + 2 + 4; // ID and footer
+class as3000_applet_device;
+DECLARE_DEVICE_TYPE(ALPHASMART_APPLET, as3000_applet_device)
 
-static const uint32_t APPLET_MAGIC_START = 0xc0ff'eead;
-static const uint32_t APPLET_MAGIC_END   = 0xcafe'feed;
-
-DECLARE_DEVICE_TYPE(ALPHASMART_APPLET, alphasmart_applet_device)
-
-class alphasmart_applet_device : public device_t, public device_image_interface
+class as3000_applet_device : public alphasmart_applet_device
 {
 public:
-	alphasmart_applet_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0)
-		: device_t(mconfig, ALPHASMART_APPLET, tag, owner, clock)
-		, device_image_interface(mconfig, *this)
+	as3000_applet_device(const machine_config &config, const char *tag, device_t *owner, uint32_t clock = 0)
+		: alphasmart_applet_device(config, ALPHASMART_APPLET, tag, owner, clock, APPLETS_END - APPLETS_BEGIN)
 	{ }
-
-	// device_image_interface requirements
-	virtual const char *image_interface() const noexcept override { return "alphasmart_applet"; }
-	virtual const char *file_extensions() const noexcept override { return "os3kapp"; }
-	virtual bool is_readable() const noexcept override { return true; }
-	virtual bool is_writeable()	const noexcept override { return false; }
-	virtual bool is_creatable()	const noexcept override { return false; }
-	virtual bool is_reset_on_load()	const noexcept override { return true; }
-	virtual const char *image_type_name() const noexcept override { return "SmartApplet"; }
-	virtual const char *image_brief_type_name() const noexcept override { return "applet"; }
-
-	const uint8_t *data() const { return m_data.data(); }
-	uint32_t size() const { return m_data.size(); }
-	bool loaded() const { return !m_data.empty(); }
-
-protected:
-	virtual void device_start() override { }
-
-	virtual std::pair<std::error_condition, std::string> call_load() override
-	{
-		uint64_t const len = length();
-		if (len < APPLET_MIN_SIZE || len > APPLETS_END - APPLETS_BEGIN || (len & 1))
-			return std::make_pair(image_error::INVALIDLENGTH, "Invalid applet length");
-
-		m_data.resize(len);
-		if (fread(m_data.data(), m_data.size()) != m_data.size())
-		{
-			m_data.clear();
-			return std::make_pair(image_error::UNSPECIFIED, "Read error");
-		}
-
-		// Validate magic bytes and length
-		uint32_t const sm = get_u32be(&m_data[0]);
-		uint32_t const sz = get_u32be(&m_data[4]);
-		uint32_t const em = get_u32be(&m_data[len - 4]);
-		if (sm != APPLET_MAGIC_START || sz != len || em != APPLET_MAGIC_END)
-		{
-			m_data.clear();
-			return std::make_pair(image_error::INVALIDIMAGE, "Invalid applet format");
-		}
-
-		return std::make_pair(std::error_condition(), std::string());
-	}
-
-	virtual void call_unload() override
-	{
-		m_data.clear();
-	}
-
-private:
-	std::vector<uint8_t> m_data;
 };
 
-DEFINE_DEVICE_TYPE(ALPHASMART_APPLET, alphasmart_applet_device, "alphasmart_applet", "AlphaSmart Applet")
+DEFINE_DEVICE_TYPE(ALPHASMART_APPLET, as3000_applet_device, "alphasmart_applet", "AlphaSmart 3000 Applet")
 
 namespace
 {
@@ -163,7 +106,7 @@ protected:
 	memory_share_creator<uint16_t> m_nvram_base;
 	memory_share_creator<uint16_t> m_flash_base;
 	required_ioport_array<16> m_keyboard;
-	required_device<alphasmart_applet_device> m_applet;
+	required_device<as3000_applet_device> m_applet;
 	required_device<alphasmart_usb_device> m_usb;
 	memory_passthrough_handler m_usb_gpio_tap;
 
@@ -229,62 +172,11 @@ void alphasmart3k_state::machine_start()
 
 void alphasmart3k_state::install_applet()
 {
-	uint32_t const sz = m_applet->size();
-	uint8_t const *src = m_applet->data();
-	uint16_t const id = get_u16be(src + APPLET_ID_OFFSET);
-
-	// Flash is stored as native uint16_t words. The applet file is big-endian.
-	auto const read_flash_long = [this](uint32_t offset)
-	{
-		return (uint32_t(m_flash_base[offset / 2]) << 16) | m_flash_base[offset / 2 + 1];
-	};
-
-	bool already_installed = false;
-	uint32_t offset = APPLETS_BEGIN;
-	while (APPLETS_END - offset >= 12)
-	{
-		if (read_flash_long(offset) != APPLET_MAGIC_START)
-			break;
-		uint32_t const installed_size = read_flash_long(offset + 4);
-		if (installed_size < 12 || (installed_size & 1) || installed_size > APPLETS_END - offset)
-			break;
-		if (read_flash_long(offset + installed_size - 4) != APPLET_MAGIC_END)
-			break;
-
-		if (installed_size >= APPLET_MIN_SIZE && m_flash_base[(offset + APPLET_ID_OFFSET) / 2] == id)
-		{
-			uint32_t i = 0;
-			if (installed_size == sz)
-				while (i < sz && m_flash_base[(offset + i) / 2] == get_u16be(src + i))
-					i += 2;
-
-			if (i != sz)
-			{
-				machine().popmessage("SmartApplet ID %04X is already installed with different contents", id);
-				logerror("alphasmart: applet ID %04X is already installed with different contents\n", id);
-				return;
-			}
-			already_installed = true;
-		}
-
-		offset += installed_size;
-	}
-
-	if (already_installed)
-	{
-		logerror("alphasmart: identical applet ID %04X already installed\n", id);
-		return;
-	}
-
-	if (sz > APPLETS_END - offset)
-	{
-		logerror("alphasmart: applet too large to fit, flash full\n");
-		return;
-	}
-
-	for (uint32_t i = 0; i < sz; i += 2)
-		m_flash_base[(offset + i) / 2] = get_u16be(src + i);
-	logerror("alphasmart: installed applet at flash+0x%06X size 0x%X\n", offset, sz);
+	// Flash is stored as native 16-bit words.
+	m_applet->install(APPLETS_BEGIN, APPLETS_END,
+		[this](uint32_t offset) { return m_flash_base[offset / 2]; },
+		[this](uint32_t offset, uint16_t word) { m_flash_base[offset / 2] = word; },
+		false);
 }
 
 void alphasmart3k_state::machine_reset()

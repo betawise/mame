@@ -14,6 +14,7 @@
 #include "screen.h"
 #include "emupal.h"
 
+#include "alphasmart_applet.h"
 #include "neo_firmware.h"
 #include "neo_keyboard.h"
 #include "neo_vz_core.h"
@@ -30,6 +31,23 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+
+static constexpr uint32_t NEO_APPLETS_BEGIN = 0x70000;
+// Keep the system package's compatibility segment at flash+0x1ffc00.
+static constexpr uint32_t NEO_APPLETS_END = 0x1ffc00;
+
+class neo_applet_device;
+DECLARE_DEVICE_TYPE(NEO_APPLET, neo_applet_device)
+
+class neo_applet_device : public alphasmart_applet_device
+{
+public:
+	neo_applet_device(const machine_config &config, const char *tag, device_t *owner, uint32_t clock = 0)
+		: alphasmart_applet_device(config, NEO_APPLET, tag, owner, clock, NEO_APPLETS_END - NEO_APPLETS_BEGIN)
+	{ }
+};
+
+DEFINE_DEVICE_TYPE(NEO_APPLET, neo_applet_device, "neo_applet", "AlphaSmart Neo Applet")
 
 // Directly adapted from the existing DANA-emu VZ-aware M68000 carrier.
 // Stock MC68EZ328 is not a substitute for NEO's MC68VZ328.
@@ -59,7 +77,7 @@ public:
          m_uart(*this,"uart%u",0U),m_serial_peer(*this,"serial_peer%u",0U),
          m_usb_printer(*this,"usbprinter"),m_usb_link(*this,"usbcomputer"),
          m_rows(*this,"ROW%u",0U),m_nor_config(*this,"NOR_PROFILE"),
-         m_flash_nvram(*this,"flashnv"),m_ram_nvram(*this,"ramnv") {}
+         m_flash_nvram(*this,"flashnv"),m_ram_nvram(*this,"ramnv"),m_applet(*this,"applet") {}
     void asneo(machine_config &cfg);
     INPUT_CHANGED_MEMBER(key_changed);
 protected:
@@ -76,6 +94,7 @@ private:
     required_ioport m_nor_config;
     required_device<nvram_device> m_flash_nvram;
     required_device<nvram_device> m_ram_nvram;
+    required_device<neo_applet_device> m_applet;
     std::vector<u8> m_sram, m_flash, m_flash_seed;
     neo::nor_flash m_nor;
     void nvram_seed_flash(nvram_device &device,void *base,size_t bytes);
@@ -186,6 +205,21 @@ void alphasneo_state::machine_reset() {
     m_nor.select_profile((m_nor_config->read()&1)?
         neo::nor_flash::profile::m29w320eb:
         neo::nor_flash::profile::unknown_readonly);
+    if (m_applet->loaded()) {
+        if (m_nor_config->read() & 1) {
+            m_applet->install(NEO_APPLETS_BEGIN, NEO_APPLETS_END,
+                [this](uint32_t offset) { return get_u16be(m_flash.data() + offset); },
+                [this](uint32_t offset, uint16_t word) {
+                    m_flash[offset] = word >> 8;
+                    m_flash[offset + 1] = word;
+                },
+                true);
+        } else {
+            machine().popmessage("Select the ST M29W320EB NOR profile before installing a SmartApplet");
+            logerror("alphasmart: applet installation requires the Neo 4 MiB NOR profile\n");
+        }
+        m_applet->unload();
+    }
     m_vz.reset();
     update_serial_clock();
     system_time host;machine().current_datetime(host);
@@ -624,6 +658,7 @@ void alphasneo_state::asneo(machine_config &cfg) {
     screen.set_screen_update(FUNC(alphasneo_state::screen_update));
     screen.set_palette("palette");
     PALETTE(cfg,"palette",FUNC(alphasneo_state::palette_init),2);
+    NEO_APPLET(cfg,m_applet);
     NVRAM(cfg,"ramnv",nvram_device::DEFAULT_ALL_0);
     NVRAM(cfg,"flashnv",nvram_device::DEFAULT_ALL_1)
         .set_custom_handler(FUNC(alphasneo_state::nvram_seed_flash));
