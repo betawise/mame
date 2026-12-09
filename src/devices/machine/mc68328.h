@@ -679,6 +679,7 @@ protected:
 		u16  tcn;       // Timer Counter
 		u16  tstat;     // Timer Status
 		u16  tclear;    // Timer Clearable Status
+		attoseconds_t phase; // Time since the last counter increment at the scheduling origin
 	};
 
 	// $(FF)FFF800
@@ -738,7 +739,10 @@ protected:
 	virtual emu_timer *get_timer(int timer) = 0;
 	virtual timer_regs &get_timer_regs(int timer) = 0;
 	virtual u32 get_timer_int(int timer) = 0;
-	template<int Timer> u32 get_timer_frequency();
+	u32 timer_source_frequency(const timer_regs &regs) const;
+	static u32 timer_divider(const timer_regs &regs);
+	static attotime timer_cycles_to_time(u64 cycles, u32 frequency);
+	template<int Timer> void sync_gptimer();
 	template<int Timer> void update_gptimer_state();
 	template<int Timer> TIMER_CALLBACK_MEMBER(timer_tick);
 

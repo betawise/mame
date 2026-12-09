@@ -513,6 +513,7 @@ void mc68328_device::device_reset()
 	m_timer_regs[0].tcmp = m_timer_regs[1].tcmp = 0xffff;
 	m_timer_regs[0].tcr = m_timer_regs[1].tcr = 0x0000;
 	m_timer_regs[0].tcn = m_timer_regs[1].tcn = 0x0000;
+	m_timer_regs[0].phase = m_timer_regs[1].phase = 0;
 	m_timer_regs[0].tstat = m_timer_regs[1].tstat = 0x0000;
 	m_wctlr = 0x0000;
 	m_wcmpr = 0xffff;
@@ -548,6 +549,8 @@ void mc68ez328_device::device_reset()
 	m_pwmfifo_cnt = 0;
 	m_pwm_rep_cnt = 1;
 
+	m_timer_regs = {};
+	m_timer_regs.tcmp = 0xffff;
 	m_gptimer->adjust(attotime::never);
 
 	m_lrra = 0xff;
@@ -689,6 +692,7 @@ void mc68328_device::register_state_save()
 	save_item(STRUCT_MEMBER(m_timer_regs, tcmp));
 	save_item(STRUCT_MEMBER(m_timer_regs, tcr));
 	save_item(STRUCT_MEMBER(m_timer_regs, tcn));
+	save_item(STRUCT_MEMBER(m_timer_regs, phase));
 	save_item(STRUCT_MEMBER(m_timer_regs, tstat));
 	save_item(STRUCT_MEMBER(m_timer_regs, tclear));
 	save_item(NAME(m_wctlr));
@@ -719,6 +723,7 @@ void mc68ez328_device::register_state_save()
 	save_item(STRUCT_MEMBER(m_timer_regs, tcmp));
 	save_item(STRUCT_MEMBER(m_timer_regs, tcr));
 	save_item(STRUCT_MEMBER(m_timer_regs, tcn));
+	save_item(STRUCT_MEMBER(m_timer_regs, phase));
 	save_item(STRUCT_MEMBER(m_timer_regs, tstat));
 	save_item(STRUCT_MEMBER(m_timer_regs, tclear));
 
@@ -2633,87 +2638,87 @@ u32 mc68ez328_device::get_timer_int(int timer)
 	return INT_TIMER2;
 }
 
-template <int Timer>
-u32 mc68328_base_device::get_timer_frequency()
+u32 mc68328_base_device::timer_source_frequency(const timer_regs &regs) const
 {
-	timer_regs &regs = get_timer_regs(Timer);
-	u32 frequency = 0;
+	if (!BIT(regs.tctl, TCTL_TEN_BIT))
+		return 0;
 
 	switch (regs.tctl & TCTL_CLKSOURCE)
 	{
-		case TCTL_CLKSOURCE_SYSCLK:
-			frequency = clock();
-			break;
+	case TCTL_CLKSOURCE_SYSCLK:
+	case TCTL_CLKSOURCE_SYSCLK16:
+		return clock();
 
-		case TCTL_CLKSOURCE_SYSCLK16:
-			frequency = clock() / 16;
-			break;
+	case TCTL_CLKSOURCE_32KHZ4:
+	case TCTL_CLKSOURCE_32KHZ5:
+	case TCTL_CLKSOURCE_32KHZ6:
+	case TCTL_CLKSOURCE_32KHZ7:
+		return 32768;
 
-		case TCTL_CLKSOURCE_32KHZ4:
-		case TCTL_CLKSOURCE_32KHZ5:
-		case TCTL_CLKSOURCE_32KHZ6:
-		case TCTL_CLKSOURCE_32KHZ7:
-			frequency = 32768;
-			break;
+	default:
+		return 0; // Stopped or external TIN, which is not emulated.
 	}
-	frequency /= (regs.tprer + 1);
+}
 
-	return frequency;
+u32 mc68328_base_device::timer_divider(const timer_regs &regs)
+{
+	const u32 prescale = (regs.tprer & 0xff) + 1;
+	return (regs.tctl & TCTL_CLKSOURCE) == TCTL_CLKSOURCE_SYSCLK16 ? 16 * prescale : prescale;
+}
+
+attotime mc68328_base_device::timer_cycles_to_time(u64 cycles, u32 frequency)
+{
+	// Round the edge up to the first representable instant at which
+	// as_ticks() reports that cycle. Keep the prescale ratio exact.
+	const u64 remainder = cycles % frequency;
+	const u64 whole = remainder * (ATTOSECONDS_PER_SECOND / frequency);
+	const u64 fraction = remainder * (ATTOSECONDS_PER_SECOND % frequency);
+	return attotime(cycles / frequency, whole + (fraction + frequency - 1) / frequency);
+}
+
+template <int Timer>
+void mc68328_base_device::sync_gptimer()
+{
+	timer_regs &regs = get_timer_regs(Timer);
+	const u32 frequency = timer_source_frequency(regs);
+	if (!frequency)
+		return;
+
+	const attotime elapsed = get_timer(Timer)->elapsed() + attotime(0, regs.phase);
+	const u32 divider = timer_divider(regs);
+	const u64 ticks = elapsed.as_ticks(frequency) / divider;
+	regs.tcn += ticks;
+	regs.phase = (elapsed - timer_cycles_to_time(ticks * divider, frequency)).as_attoseconds();
 }
 
 template <int Timer>
 void mc68328_base_device::update_gptimer_state()
 {
-	timer_regs &regs = get_timer_regs(Timer);
-	emu_timer *timer = get_timer(Timer);
-	if (BIT(regs.tctl, TCTL_TEN_BIT) && (regs.tctl & TCTL_CLKSOURCE) > TCTL_CLKSOURCE_STOP)
+	const timer_regs &regs = get_timer_regs(Timer);
+	const u32 frequency = timer_source_frequency(regs);
+	attotime delay = attotime::never;
+	if (frequency)
 	{
-		if ((regs.tctl & TCTL_CLKSOURCE) == TCTL_CLKSOURCE_TIN || regs.tcmp == 0)
-		{
-			timer->adjust(attotime::never);
-		}
-		else
-		{
-			timer->adjust(attotime::from_hz(get_timer_frequency<Timer>()));
-		}
+		// At equality, the next increment moves away from the compare
+		// value. Treat zero like any other match reached on a wrap.
+		const u16 distance = regs.tcmp - regs.tcn;
+		const u32 ticks = distance ? distance : 0x10000;
+		delay = timer_cycles_to_time(u64(ticks) * timer_divider(regs), frequency) - attotime(0, regs.phase);
 	}
-	else
-	{
-		timer->adjust(attotime::never);
-	}
+	get_timer(Timer)->adjust(delay);
 }
 
 template <int Timer>
 TIMER_CALLBACK_MEMBER(mc68328_base_device::timer_tick)
 {
 	timer_regs &regs = get_timer_regs(Timer);
-	emu_timer *timer = get_timer(Timer);
+	regs.tcn = (regs.tctl & TCTL_FRR) == TCTL_FRR_RESTART ? 0 : regs.tcmp;
+	regs.phase = 0;
+	regs.tstat |= TSTAT_COMP;
+	update_gptimer_state<Timer>();
 
-	u32 frequency = get_timer_frequency<Timer>();
-	if (frequency > 0)
-	{
-		attotime period = attotime::from_hz(frequency);
-		timer->adjust(period);
-	}
-	else
-	{
-		timer->adjust(attotime::never);
-	}
-
-	regs.tcn++;
-	if (regs.tcn == regs.tcmp)
-	{
-		regs.tstat |= TSTAT_COMP;
-		if ((regs.tctl & TCTL_FRR) == TCTL_FRR_RESTART)
-		{
-			regs.tcn = 0x0000;
-		}
-
-		if ((regs.tctl & TCTL_IRQEN) == TCTL_IRQEN_ENABLE)
-		{
-			set_interrupt_line(get_timer_int(Timer), 1);
-		}
-	}
+	if ((regs.tctl & TCTL_IRQEN) == TCTL_IRQEN_ENABLE)
+		set_interrupt_line(get_timer_int(Timer), 1);
 }
 
 template <int Timer>
@@ -2722,15 +2727,27 @@ void mc68328_base_device::tctl_w(u16 data) // 0x600, 0x60c
 	timer_regs &regs = get_timer_regs(Timer);
 	LOGMASKED(LOG_TIMERS, "%s: tctl_w<%d>: TCTL%d = %04x\n", machine().describe_context(), Timer, Timer + 1, data);
 	const u16 old_tctl = regs.tctl;
-	regs.tctl = data;
+	if (old_tctl == data)
+		return;
 
-	const bool old_enable = BIT(old_tctl, TCTL_TEN_BIT);
-	const bool new_enable = BIT(regs.tctl, TCTL_TEN_BIT);
-	if (!old_enable && new_enable)
+	const u16 enable_mask = 1U << TCTL_TEN_BIT;
+	const u16 clock_bits = TCTL_CLKSOURCE | enable_mask;
+	if ((old_tctl ^ data) & clock_bits)
 	{
-		regs.tcn = 0x0000;
+		sync_gptimer<Timer>();
+		regs.tctl = data;
+		// The original DragonBall resets on enable. The EZ also
+		// holds its counter at zero while disabled.
+		if (((old_tctl ^ data) & enable_mask) && ((data & enable_mask) || type() == MC68EZ328))
+			regs.tcn = 0;
+		// A new source starts a fresh prescaler interval.
+		regs.phase = 0;
+		update_gptimer_state<Timer>();
 	}
-	update_gptimer_state<Timer>();
+	else
+	{
+		regs.tctl = data;
+	}
 }
 
 template <int Timer>
@@ -2746,8 +2763,13 @@ void mc68328_base_device::tprer_w(u16 data) // 0x602, 0x60e
 {
 	timer_regs &regs = get_timer_regs(Timer);
 	LOGMASKED(LOG_TIMERS, "%s: tprer_w<%d>: TPRER%d = %04x\n", machine().describe_context(), Timer, Timer + 1, data);
-	regs.tprer = data;
-	update_gptimer_state<Timer>();
+	if (regs.tprer != (data & 0xff))
+	{
+		sync_gptimer<Timer>();
+		regs.tprer = data & 0xff;
+		regs.phase = 0;
+		update_gptimer_state<Timer>();
+	}
 }
 
 template <int Timer>
@@ -2763,8 +2785,12 @@ void mc68328_base_device::tcmp_w(u16 data) // 0x604, 0x610
 {
 	timer_regs &regs = get_timer_regs(Timer);
 	LOGMASKED(LOG_TIMERS, "%s: tcmp_w<%d>: TCMP%d = %04x\n", machine().describe_context(), Timer, Timer + 1, data);
-	regs.tcmp = data;
-	update_gptimer_state<Timer>();
+	if (regs.tcmp != data)
+	{
+		sync_gptimer<Timer>();
+		regs.tcmp = data;
+		update_gptimer_state<Timer>();
+	}
 }
 
 template <int Timer>
@@ -2798,9 +2824,16 @@ void mc68328_base_device::tcn_w(u16 data) // 0x608, 0x614
 template <int Timer>
 u16 mc68328_base_device::tcn_r() // 0x608, 0x614
 {
-	timer_regs &regs = get_timer_regs(Timer);
-	LOGMASKED(LOG_TIMERS, "%s: tcn_r: TCN%d: %04x\n", machine().describe_context(), Timer + 1, regs.tcn);
-	return regs.tcn;
+	const timer_regs &regs = get_timer_regs(Timer);
+	const u32 frequency = timer_source_frequency(regs);
+	u16 count = regs.tcn;
+	if (frequency)
+	{
+		const attotime elapsed = get_timer(Timer)->elapsed() + attotime(0, regs.phase);
+		count += elapsed.as_ticks(frequency) / timer_divider(regs);
+	}
+	LOGMASKED(LOG_TIMERS, "%s: tcn_r: TCN%d: %04x\n", machine().describe_context(), Timer + 1, count);
+	return count;
 }
 
 template <int Timer>
