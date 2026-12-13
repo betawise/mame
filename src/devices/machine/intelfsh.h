@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <span>
+
 class intelfsh_device : public device_t,
 						public device_nvram_interface
 {
@@ -58,6 +60,7 @@ protected:
 
 	// whether the device has a hardware reset pin
 	bool                     m_has_reset_pin;
+	std::span<const uint8_t> m_cfi_data;
 
 	// internal state
 	std::unique_ptr<uint8_t[]> m_data;
