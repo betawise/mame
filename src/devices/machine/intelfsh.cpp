@@ -144,6 +144,7 @@ DEFINE_DEVICE_TYPE(SST_49LF020,              sst_49lf020_device,              "s
 DEFINE_DEVICE_TYPE(SHARP_LH28F400,           sharp_lh28f400_device,           "sharp_lh28f400",           "Sharp LH28F400 Flash")
 DEFINE_DEVICE_TYPE(SHARP_LH28F800SG,         sharp_lh28f800sg_device,         "sharp_lh28f800sg",         "Sharp LH28F800SG Flash")
 DEFINE_DEVICE_TYPE(INTEL_E28F008SA,          intel_e28f008sa_device,          "intel_e28f008sa",          "Intel E28F008SA Flash")
+DEFINE_DEVICE_TYPE(MICRON_MT28F008B3B,       micron_mt28f008b3b_device,       "micron_mt28f008b3b",       "Micron MT28F008B3 Bottom Boot Flash")
 DEFINE_DEVICE_TYPE(INTEL_TE28F160,           intel_te28f160_device,           "intel_te28f160",           "Intel TE28F160 Flash")
 DEFINE_DEVICE_TYPE(SHARP_LH28F160S3,         sharp_lh28f160s3_device,         "sharp_lh28f160s3",         "Sharp LH28F160S3 Flash")
 DEFINE_DEVICE_TYPE(INTEL_TE28F320,           intel_te28f320_device,           "intel_te28f320",           "Intel TE28F320 Flash")
@@ -1514,4 +1515,139 @@ void intelfsh_device::complete_page_write()
 	}
 	else if (m_sdp)
 		m_flash_mode = FM_NORMAL;
+}
+
+
+micron_mt28f008b3b_device::micron_mt28f008b3b_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
+	: intelfsh_device(mconfig, MICRON_MT28F008B3B, tag, owner, clock, 8, 0x100000, MFG_INTEL, 0x99)
+{
+}
+
+void micron_mt28f008b3b_device::device_start()
+{
+	intelfsh_device::device_start();
+	m_operation_timer = timer_alloc(FUNC(micron_mt28f008b3b_device::operation_done), this);
+
+	save_item(NAME(m_mode));
+	save_item(NAME(m_pending_address));
+	save_item(NAME(m_erase_size));
+	save_item(NAME(m_pending_data));
+	save_item(NAME(m_wp_n));
+}
+
+uint8_t micron_mt28f008b3b_device::read(offs_t offset)
+{
+	switch (m_mode)
+	{
+	case mode::IDENTIFIER:
+		// Only A0 is decoded in identifier mode, so the ID pair repeats.
+		return BIT(offset, 0) ? m_device_id : m_maker_id;
+
+	case mode::STATUS:
+		return m_status;
+
+	default:
+		return m_data[offset];
+	}
+}
+
+void micron_mt28f008b3b_device::write(offs_t offset, uint8_t data)
+{
+	if (!is_ready())
+		return; // Erase suspend is not emulated.
+
+	if (m_mode == mode::PROGRAM)
+	{
+		m_mode = mode::STATUS;
+		if (boot_block_protected(offset))
+		{
+			m_status |= 0x10;
+			return;
+		}
+
+		m_pending_address = offset;
+		m_pending_data = data;
+		m_erase_size = 0;
+		m_status &= ~0x80;
+		// Table 16: about 1.5 seconds per 128 KiB block at 3.3 V VPP.
+		m_operation_timer->adjust(attotime::from_usec(12));
+		return;
+	}
+
+	if (m_mode == mode::ERASE)
+	{
+		m_mode = mode::STATUS;
+		if (data != 0xd0)
+		{
+			m_status |= 0x30;
+			return;
+		}
+		if (boot_block_protected(offset))
+		{
+			m_status |= 0x20;
+			return;
+		}
+
+		// Bottom boot: 16 KiB, two 8 KiB, 96 KiB, then seven 128 KiB blocks.
+		if (offset < 0x4000)
+		{
+			m_pending_address = 0;
+			m_erase_size = 0x4000;
+		}
+		else if (offset < 0x8000)
+		{
+			m_pending_address = offset & 0x6000;
+			m_erase_size = 0x2000;
+		}
+		else if (offset < 0x20000)
+		{
+			m_pending_address = 0x8000;
+			m_erase_size = 0x18000;
+		}
+		else
+		{
+			m_pending_address = offset & 0xe0000;
+			m_erase_size = 0x20000;
+		}
+
+		// Table 16 typical erase time at 3.3 V VPP, assumed valid.
+		m_status &= ~0x80;
+		m_operation_timer->adjust(attotime::from_msec(offset < 0x8000 ? 500 : 2800));
+		return;
+	}
+
+	switch (data)
+	{
+	case 0xff:
+		m_mode = mode::ARRAY;
+		break;
+	case 0x90:
+		m_mode = mode::IDENTIFIER;
+		break;
+	case 0x50:
+		m_status &= ~0x38;
+		[[fallthrough]];
+	case 0x70:
+		m_mode = mode::STATUS;
+		break;
+	case 0x10:
+	case 0x40:
+		m_mode = mode::PROGRAM;
+		break;
+	case 0x20:
+		m_mode = mode::ERASE;
+		break;
+	}
+}
+
+TIMER_CALLBACK_MEMBER(micron_mt28f008b3b_device::operation_done)
+{
+	if (boot_block_protected(m_pending_address))
+		m_status |= m_erase_size ? 0x20 : 0x10;
+	else if (m_erase_size)
+		memset(&m_data[m_pending_address], 0xff, m_erase_size);
+	else
+		m_data[m_pending_address] &= m_pending_data;
+
+	m_status |= 0x80;
 }
