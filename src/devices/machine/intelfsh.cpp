@@ -57,6 +57,7 @@ enum
 	FM_FAST_RESET,
 	FM_WRITEPAGEWINBOND,
 	FM_ERASEAMDSELECT,
+	FM_READCFI,
 };
 
 } // anonymous namespace
@@ -280,6 +281,19 @@ amd_29lv160db_16bit_device::amd_29lv160db_16bit_device(const machine_config &mco
 	: intelfsh16_device(mconfig, AMD_29LV160DB_16BIT, tag, owner, clock, 0x200000, MFG_AMD, 0x2249)
 {
 	m_bot_boot_sector = true;
+	m_has_reset_pin = true;
+	// AMD publication 22358, tables 5–8. Indexed from word address 0x10.
+	static constexpr uint8_t cfi[] = {
+		0x51, 0x52, 0x59, 0x02, 0x00, 0x40, 0x00, 0x00, // 0x10
+		0x00, 0x00, 0x00, 0x27, 0x36, 0x00, 0x00, 0x04, // 0x18
+		0x00, 0x0a, 0x00, 0x05, 0x00, 0x04, 0x00, 0x15, // 0x20
+		0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x40, // 0x28
+		0x00, 0x01, 0x00, 0x20, 0x00, 0x00, 0x00, 0x80, // 0x30
+		0x00, 0x1e, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, // 0x38
+		0x50, 0x52, 0x49, 0x31, 0x30, 0x00, 0x02, 0x01, // 0x40
+		0x01, 0x04, 0x00, 0x00, 0x00
+	};
+	m_cfi_data = cfi;
 }
 
 amd_29lv200t_device::amd_29lv200t_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
@@ -443,6 +457,7 @@ void intelfsh_device::device_reset()
 	if (m_has_reset_pin)
 	{
 		m_flash_mode = FM_NORMAL;
+		m_fast_mode = false;
 		m_status = 0x80;
 		m_timer->reset();
 		if (m_sector_erase_selection)
@@ -583,6 +598,9 @@ uint32_t intelfsh_device::read_full(uint32_t address)
 			data = (m_data[address*2] << 8) | m_data[address*2+1];
 			break;
 		}
+		break;
+	case FM_READCFI:
+		data = (address >= 0x10 && address - 0x10 < m_cfi_data.size()) ? m_cfi_data[address - 0x10] : 0xffff;
 		break;
 	case FM_READSTATUS:
 	case FM_WRITEBUFFER2:
@@ -771,9 +789,15 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 	//logerror( "intelflash_write( %u : %08x, %08x )\n", m_flash_mode, address, data );
 
 	address += m_bank << 16;
+	const bool amd_lv160db = m_maker_id == MFG_AMD && m_device_id == 0x2249;
 
 	switch( m_flash_mode )
 	{
+	case FM_READCFI:
+		if ((data & 0xff) == 0xf0 || (data & 0xff) == 0xff)
+			m_flash_mode = FM_NORMAL;
+		break;
+
 	case FM_NORMAL:
 	case FM_READSTATUS:
 	case FM_READID:
@@ -784,11 +808,17 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 		case 0xff:  // reset chip mode
 			m_flash_mode = FM_NORMAL;
 			break;
+		case 0x98:
+			if (!m_cfi_data.empty() && m_flash_mode == FM_NORMAL && (address & 0x7ff) == 0x55)
+				m_flash_mode = FM_READCFI;
+			else
+				logerror("%s: Unknown flash mode byte %x\n", machine().describe_context(), data & 0xff);
+			break;
 		case 0x90:
 			// TODO: W640GB also needs this path
-			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) ) // reset from fast mode (when fast mode is enabled)
+			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || amd_lv160db || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) ) // reset from fast mode (when fast mode is enabled)
 				m_flash_mode = FM_FAST_RESET;
-			else // read ID
+			else if (!amd_lv160db) // Am29LV160DB requires an unlock sequence.
 				m_flash_mode = FM_READID;
 			break;
 		case 0x40:
@@ -827,7 +857,7 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 			m_flash_mode = FM_READSTATUS;
 			break;
 		case 0xa0: // fast program (fast mode must be enabled)
-			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) )
+			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || amd_lv160db || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) )
 			{
 				m_flash_mode = FM_BYTEPROGRAM;
 			}
