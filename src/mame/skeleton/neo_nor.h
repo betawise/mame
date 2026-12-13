@@ -1,13 +1,13 @@
 // license:BSD-3-Clause
 // copyright-holders:SamDelorean contributors
-// AlphaSmart NEO external NOR: AMD-compatible ST M29W320EB candidate.
-// Based on ST M29W320ET/EB Rev 5 (Jan 2007), tables 4, 21, 23-25.
+// AlphaSmart NEO external NOR: AMD-compatible ST M29W320EB.
+// ST M29W320ET/EB Rev 5, tables 4, 21, 23–25.
 // NEVER import Intel M28W640HCB commands from Dana as NEO commands.
 //
 // Scope: x16 word bus, read array, ID, CFI, word-program, block/chip erase,
 // bypass program. NOR timing, DQ toggles, protection pins/blocks and full
-// x8 program/erase remain unqualified. One byte-lane CFI query/exit was
-// proved in NEO 2013 native traces (R8), not generalized to all byte writes.
+// x8 data programming remain unqualified. The 2013 firmware uses byte
+// strobes for commands and x16 accesses for program data.
 // Command completion is immediate; raw storage is owned by MAME NVRAM.
 #pragma once
 #include <cstddef>
@@ -30,15 +30,16 @@ public:
     void select_profile(profile p) { m_profile=p;reset(); }
     void reset() { m_state=state::array;m_rejected=0; }
     bool ready() const { return m_bytes && m_size==size_bytes; }
+    profile selected_profile() const { return m_profile; }
     state current_state() const { return m_state; }
     std::uint32_t rejected_commands() const { return m_rejected; }
-    bool read_only() const {return m_profile!=profile::m29w320eb;}
+    bool read_only() const {return m_profile==profile::unknown_readonly;}
     std::uint16_t read_word(std::size_t byte_offset) const {
-        if(!ready() || (byte_offset&1) || byte_offset+1>=m_size)return 0xffff;
+        if(!ready() || (byte_offset&1) || byte_offset>=size_bytes)return 0xffff;
         if(m_state==state::autoselect) {
             const std::size_t word=byte_offset/2;
-            if(word==0)return 0x0020; // ST manufacturer
-            if(word==1)return 0x2257; // M29W320EB bottom boot
+            if(word==0)return 0x0020;
+            if(word==1)return 0x2257;
             // Protection status is not known for this actual board.
             return 0xffff;
         }
@@ -47,50 +48,37 @@ public:
         }
         return (std::uint16_t(m_bytes[byte_offset])<<8)|m_bytes[byte_offset+1];
     }
-    // For x16 organization only the complete 16-bit word accesses are
-    // qualified. Reject byte lane commands rather than invent board wiring.
     bool write_word(std::size_t byte_offset,std::uint16_t value,
                     std::uint16_t mem_mask=0xffff) {
-        if(!ready() || (byte_offset&1) || byte_offset+1>=m_size)return reject();
-        // Primary NEO 2013 firmware evidence: at PC 0x000004D4, the RAM-
-        // relocated geometry probe issues MOVE.B #0x98,$004000AA with a
-        // high-byte bus strobe (mem_mask=0xff00). At 0x000004DC it reads
-        // QRY byte 0 from $00400021. Allow only this evidenced byte-lane
-        // CFI enter and Reset/Read Array exit for the *selected* ST candidate.
-        // Byte-lane program, erase and unlock remain unqualified/rejected.
-        if(mem_mask!=0xffff) {
-            if(read_only())return reject();
-            const std::uint8_t v=(mem_mask==0xff00)?
-                std::uint8_t(value>>8):std::uint8_t(value);
-            if(m_state==state::array && byte_offset==0x00aa &&
-               mem_mask==0xff00 && v==0x98) {
-                m_state=state::query;return true;
-            }
-            if(m_state==state::query &&
-               (mem_mask==0xff00 || mem_mask==0x00ff) &&
-               v==0xf0) {
-                m_state=state::array;return true;
-            }
+        if(!ready() || (byte_offset&1) || byte_offset>=size_bytes || read_only())
             return reject();
-        }
-        if(read_only())return reject();
-        const std::size_t wa=byte_offset/2;
-        const std::size_t cmd_addr=wa&0x7ff; // A0–A10 for unlock decode
-        const bool unlock1=cmd_addr==0x555,unlock2=cmd_addr==0x2aa;
-        // In a pending program cycle 0x00F0 is data, not a reset command.
-        if(value==0x00f0 && m_state!=state::program &&
-           m_state!=state::bypass_program){m_state=state::array;return true;}
+
+        // The 2013 firmware uses byte strobes for NOR commands: even
+        // 0x4000aa for CFI, even 0x400aaa and odd 0x400555 for unlock.
+        // Its program data cycles use complete words.
+        const bool word_write=mem_mask==0xffff;
+        if(!word_write && mem_mask!=0xff00 && mem_mask!=0x00ff)
+            return reject();
+        const bool programming=m_state==state::program || m_state==state::bypass_program;
+        if(programming && !word_write)return reject();
+
+        const std::size_t cmd_addr=(byte_offset/2)&0x7ff; // A0–A10
+        const bool unlock1=cmd_addr==0x555 && mem_mask!=0x00ff;
+        const bool unlock2=cmd_addr==0x2aa && mem_mask!=0xff00;
+        const std::uint8_t command=mem_mask==0xff00?value>>8:value;
+        // A word containing 0x00f0 can also be program data.
+        if(command==0xf0 && !programming){m_state=state::array;return true;}
         switch(m_state) {
         case state::array:
-            if(unlock1 && value==0x00aa){m_state=state::unlock2;return true;}
-            if(cmd_addr==0x55 && value==0x0098){m_state=state::query;return true;}
+            if(unlock1 && command==0x00aa){m_state=state::unlock2;return true;}
+            if(cmd_addr==0x55 && command==0x0098){m_state=state::query;return true;}
             return reject();
         case state::unlock2:
-            if(unlock2 && value==0x0055){m_state=state::command;return true;}
+            if(unlock2 && command==0x0055){m_state=state::command;return true;}
             m_state=state::array;return reject();
         case state::command:
             if(!unlock1){m_state=state::array;return reject();}
-            switch(value) {
+            switch(command) {
             case 0x0090:m_state=state::autoselect;return true;
             case 0x00a0:m_state=state::program;return true;
             case 0x0080:m_state=state::erase_unlock1;return true;
@@ -105,15 +93,15 @@ public:
             return ((value & ~old)==0);
         }
         case state::erase_unlock1:
-            if(unlock1 && value==0x00aa){m_state=state::erase_unlock2;return true;}
+            if(unlock1 && command==0x00aa){m_state=state::erase_unlock2;return true;}
             m_state=state::array;return reject();
         case state::erase_unlock2:
-            if(unlock2 && value==0x0055){m_state=state::erase_command;return true;}
+            if(unlock2 && command==0x0055){m_state=state::erase_command;return true;}
             m_state=state::array;return reject();
         case state::erase_command:
             m_state=state::array;
-            if(unlock1 && value==0x0010){fill_range(0,m_size);return true;}
-            if(value==0x0030) {
+            if(unlock1 && command==0x0010){fill_range(0,size_bytes);return true;}
+            if(command==0x0030) {
                 std::size_t start=0,count=0;
                 block_range(byte_offset,start,count);
                 if(count){fill_range(start,count);return true;}
@@ -123,8 +111,8 @@ public:
             // Only Read/Reset exits query/autoselect; already caught above.
             return reject();
         case state::bypass:
-            if(value==0x00a0){m_state=state::bypass_program;return true;}
-            if(value==0x0090){m_state=state::bypass_reset;return true;}
+            if(command==0x00a0){m_state=state::bypass_program;return true;}
+            if(command==0x0090){m_state=state::bypass_reset;return true;}
             return reject();
         case state::bypass_program:{
             const auto old=read_array(byte_offset);
@@ -133,12 +121,12 @@ public:
             return ((value & ~old)==0);
         }
         case state::bypass_reset:
-            if(value==0x0000){m_state=state::array;return true;}
+            if(command==0x0000){m_state=state::array;return true;}
             return reject();
         }
         return reject();
     }
-    static void block_range(std::size_t byte_offset,std::size_t &start,std::size_t &length) {
+    void block_range(std::size_t byte_offset,std::size_t &start,std::size_t &length) const {
         start=length=0;
         if(byte_offset>=size_bytes)return;
         // Eight 8-KiB parameter blocks at the BOTTOM, then 63 64-KiB blocks.
@@ -146,7 +134,7 @@ public:
         start=(byte_offset/block)*block;
         length=block;
     }
-    static std::uint16_t cfi_word(std::size_t word_addr) {
+    std::uint16_t cfi_word(std::size_t word_addr) const {
         // Only fields independently documented in M29W320EB Rev 5.
         switch(word_addr) {
         case 0x10:return 0x51;case 0x11:return 0x52;case 0x12:return 0x59;

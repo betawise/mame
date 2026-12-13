@@ -6,7 +6,7 @@
 //
 // VZ PLL/RTC/Timer1/2/IRQ core is adapted from Dana. NOR CFI, USB and physical
 // low-power timing remain pending qualification with NEO firmware.
-// ST M29W320EB NOR profile is provisional, never an ID of the user’s board.
+// The 0x2249 flash profile models an Am29LV160DB-compatible Neo.
 // Unsupported operations are logged; this driver is MACHINE_NOT_WORKING.
 // No invented boot screens, no OS trap shims, no Dana-specific peripherals.
 #include "emu.h"
@@ -24,6 +24,7 @@
 #include "neo_usb_function.h"
 #include "neo_usb_link.h"
 #include "imagedev/printer.h"
+#include "machine/intelfsh.h"
 #include "machine/nvram.h"
 #include "video/st7565.h"
 
@@ -77,8 +78,9 @@ public:
          m_uart(*this,"uart%u",0U),m_serial_peer(*this,"serial_peer%u",0U),
          m_usb_printer(*this,"usbprinter"),m_usb_link(*this,"usbcomputer"),
          m_rows(*this,"ROW%u",0U),m_nor_config(*this,"NOR_PROFILE"),
-         m_flash_nvram(*this,"flashnv"),m_ram_nvram(*this,"ramnv"),m_applet(*this,"applet") {}
+         m_amd_flash(*this,"amdflash"),m_flash_nvram(*this,"flashnv"),m_ram_nvram(*this,"ramnv"),m_applet(*this,"applet") {}
     void asneo(machine_config &cfg);
+    void asneo1(machine_config &cfg);
     INPUT_CHANGED_MEMBER(key_changed);
 protected:
     virtual void machine_start() override ATTR_COLD;
@@ -92,6 +94,9 @@ private:
     required_device<neo_usb_link_device> m_usb_link;
     required_ioport_array<16> m_rows;
     required_ioport m_nor_config;
+    optional_device<amd_29lv160db_16bit_device> m_amd_flash;
+    static constexpr std::size_t amd_flash_size = 0x200000;
+    u8 *flash_data() { return m_amd_flash ? m_amd_flash->base() : m_flash.data(); }
     required_device<nvram_device> m_flash_nvram;
     required_device<nvram_device> m_ram_nvram;
     required_device<neo_applet_device> m_applet;
@@ -151,12 +156,16 @@ private:
 };
 void alphasneo_state::machine_start() {
     m_sram.assign(0x80000,0);
-    m_flash.assign(neo::nor_flash::size_bytes,0xff);
+    if (!m_amd_flash)
+        m_flash.assign(neo::nor_flash::size_bytes,0xff);
     m_flash_seed.assign(neo::nor_flash::size_bytes,0xff);
     // NVRAM owns virtual media only. Original update packages are untouched.
-    m_flash_nvram->set_base(m_flash.data(),m_flash.size());
+    // Keep the same flashnv filename and byte order. Existing 4 MiB Neo 1
+    // backing files can be read as a 2 MiB prefix by the NVRAM device.
+    m_flash_nvram->set_base(flash_data(),m_amd_flash ? amd_flash_size : m_flash.size());
     m_ram_nvram->set_base(m_sram.data(),m_sram.size());
-    m_nor.attach(m_flash.data(),m_flash.size());
+    if (!m_amd_flash)
+        m_nor.attach(m_flash.data(),m_flash.size());
     m_registers.fill(0);
     m_clk32_timer=timer_alloc(FUNC(alphasneo_state::clk32_tick),this);
     m_usb_timer=timer_alloc(FUNC(alphasneo_state::usb_service),this);
@@ -191,8 +200,8 @@ void alphasneo_state::machine_start() {
 }
 void alphasneo_state::nvram_seed_flash(nvram_device &,void *base,size_t size) {
     // Called only if MAME has no saved Flash image. Do not reflash on reset.
-    if(m_firmware_valid && size==m_flash_seed.size())
-        std::copy(m_flash_seed.begin(),m_flash_seed.end(),static_cast<u8 *>(base));
+    if(m_firmware_valid && size<=m_flash_seed.size())
+        std::copy_n(m_flash_seed.data(),size,static_cast<u8 *>(base));
     else std::fill_n(static_cast<u8 *>(base),size,0xff);
     logerror("NEO_FLASH_FACTORY_SEED virtual_data=1 valid=%u size=%zu\n",
         unsigned(m_firmware_valid),size);
@@ -202,21 +211,21 @@ void alphasneo_state::machine_reset() {
     m_keyboard.reset();m_usb.reset();m_registers.fill(0);
     m_printer_function=neo_usb::usb_function{};
     m_pd_last_pins=0xff; m_pd_edges=0;
-    m_nor.select_profile((m_nor_config->read()&1)?
-        neo::nor_flash::profile::m29w320eb:
-        neo::nor_flash::profile::unknown_readonly);
+    if (!m_amd_flash)
+        m_nor.select_profile(m_nor_config->read() ? neo::nor_flash::profile::m29w320eb :
+            neo::nor_flash::profile::unknown_readonly);
     if (m_applet->loaded()) {
-        if (m_nor_config->read() & 1) {
+        if (m_amd_flash || !m_nor.read_only()) {
             m_applet->install(NEO_APPLETS_BEGIN, NEO_APPLETS_END,
-                [this](uint32_t offset) { return get_u16be(m_flash.data() + offset); },
+                [this](uint32_t offset) { return get_u16be(flash_data() + offset); },
                 [this](uint32_t offset, uint16_t word) {
-                    m_flash[offset] = word >> 8;
-                    m_flash[offset + 1] = word;
+                    flash_data()[offset] = word >> 8;
+                    flash_data()[offset + 1] = word;
                 },
                 true);
         } else {
-            machine().popmessage("Select the ST M29W320EB NOR profile before installing a SmartApplet");
-            logerror("alphasmart: applet installation requires the Neo 4 MiB NOR profile\n");
+            machine().popmessage("Select a writable NOR profile before installing a SmartApplet");
+            logerror("alphasmart: applet installation requires a writable Neo NOR profile\n");
         }
         m_applet->unload();
     }
@@ -232,7 +241,7 @@ void alphasneo_state::machine_reset() {
     m_usb_timer->adjust(attotime::from_msec(1),0,attotime::from_msec(1));
     update_vz_irq();
     // SmallROM mirror is needed for the actual 68k reset vector fetch.
-    std::copy_n(m_flash.begin(),0x100,m_sram.begin());
+    std::copy_n(flash_data(),0x100,m_sram.begin());
 }
 // MAME virtual timing and IRQ inputs: extracted from the qualified Dana VZ
 // implementation. All unmodeled board pins remain disconnected.
@@ -433,13 +442,23 @@ void alphasneo_state::ram_w(offs_t offset,u16 data,u16 mask) {
     if(mask&0x00ff)m_sram[a+1]=data&0xff;
 }
 u16 alphasneo_state::flash_r(offs_t offset,u16 mask) {
+    if (m_amd_flash)
+        return offset < amd_flash_size / 2 ? m_amd_flash->read(offset) : 0xffff;
     return m_nor.read_word(u32(offset)<<1);
 }
 void alphasneo_state::flash_w(offs_t offset,u16 data,u16 mask) {
     const u32 byte_offset=u32(offset)<<1;
+    if (m_amd_flash) {
+        if (byte_offset < amd_flash_size) {
+            // Neo 3.15 sends byte commands on either 68k bus lane and
+            // sends complete words for programming.
+            m_amd_flash->write(offset,mask==0xff00 ? data>>8 : data);
+        }
+        return;
+    }
     if(!m_nor.write_word(byte_offset,data,mask))
         logerror("NEO_NOR_REJECTED profile=%u addr=%08x value=%04x mask=%04x\n",
-            unsigned(m_nor_config->read()&1),0x00400000+byte_offset,data,mask);
+            unsigned(m_nor.selected_profile()),0x00400000+byte_offset,data,mask);
 }
 u16 alphasneo_state::lcd_read(unsigned n,u16 mask) {
     u16 result=0xffff;
@@ -623,6 +642,12 @@ static INPUT_PORTS_START( asneo )
     PORT_BIT(0x80, IP_ACTIVE_LOW, IPT_KEYBOARD) PORT_NAME("N [0x7f, HID 0x11]") PORT_CODE(KEYCODE_N) PORT_CHANGED_MEMBER(DEVICE_SELF,FUNC(alphasneo_state::key_changed),0)
 INPUT_PORTS_END
 
+static INPUT_PORTS_START( asneo1 )
+    PORT_INCLUDE(asneo)
+    PORT_MODIFY("NOR_PROFILE")
+    PORT_BIT(0x01, IP_ACTIVE_LOW, IPT_UNUSED)
+INPUT_PORTS_END
+
 void alphasneo_state::asneo(machine_config &cfg) {
     // Reuse Dana VZ UARTs and optical SIR/serial byte-stream peers. No peer mounted by default.
     for(unsigned n=0;n<2;++n) {
@@ -663,6 +688,14 @@ void alphasneo_state::asneo(machine_config &cfg) {
     NVRAM(cfg,"flashnv",nvram_device::DEFAULT_ALL_1)
         .set_custom_handler(FUNC(alphasneo_state::nvram_seed_flash));
 }
+void alphasneo_state::asneo1(machine_config &cfg) {
+    AMD_29LV160DB_16BIT(cfg,m_amd_flash);
+    // Load flashnv after the chip initializes its array. Keeping the driver
+    // NVRAM device also preserves the existing flashnv path.
+    m_amd_flash->nvram_enable_backup(false);
+    asneo(cfg);
+}
+
 ROM_START(asneo)
     // Files are user-provided update packages, not a complete physical NOR dump.
     // Checksums are metadata only; private binaries are never published here.
@@ -673,6 +706,8 @@ ROM_START(asneo)
     ROM_LOAD("os3kneorom.os3kos",0,0x60800,
         CRC(cbb60113) SHA1(30ebd3be9da12186b8f8146b251f0e21b95e74ad))
 ROM_END
+
+#define rom_asneo1 rom_asneo
 
 // These are private *data* variants, not emulator variants or new hardware.
 // The ROMs are constructed outside Git from manufacturer NEO firmware.
@@ -689,6 +724,9 @@ ROM_END
 } // anonymous namespace
 COMP(2004,asneo,0,0,asneo,asneo,alphasneo_state,empty_init,
      "AlphaSmart","AlphaSmart NEO (original update packages)",
+     MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
+COMP(2004,asneo1,asneo,0,asneo1,asneo1,alphasneo_state,empty_init,
+     "AlphaSmart","AlphaSmart NEO (2 MiB flash)",
      MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
 COMP(2004,asneob,asneo,0,asneo,asneo,alphasneo_state,empty_init,
      "AlphaSmart","AlphaSmart NEO (minimal BOOT virtual NOR)",
