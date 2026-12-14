@@ -17,7 +17,7 @@ public:
 		: device_t(config, ALPHASMART_USB, tag, owner, clock), device_image_interface(config, *this), m_irq_cb(*this) { }
 	alphasmart_usb_chip chip;
 	auto irq_callback() { return m_irq_cb.bind(); }
-	void gpio_w(uint8_t direction) { chip.lines(!BIT(direction, 2), !BIT(direction, 1)); update_irq(); }
+	void gpio_w(uint8_t levels) { chip.lines(BIT(levels, 2), BIT(levels, 1)); update_irq(); }
 	// The firmware detects the bus-powered USB interface through its I2C
 	// pull-ups. Leaving SDA high without VBUS falsely enters USB mode at boot.
 	int sda_r() { return chip.vbus && chip.sda_r(); }

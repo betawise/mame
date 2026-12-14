@@ -109,7 +109,6 @@ protected:
 	required_ioport_array<16> m_keyboard;
 	required_device<as3000_applet_device> m_applet;
 	required_device<alphasmart_usb_device> m_usb;
-	memory_passthrough_handler m_usb_gpio_tap;
 
 	std::unique_ptr<bitmap_ind16> m_tmp_bitmap;
 
@@ -159,14 +158,6 @@ uint32_t alphasmart3k_state::screen_update(screen_device &screen, bitmap_ind16 &
 
 void alphasmart3k_state::machine_start()
 {
-	// Firmware drives SDA/SCL low by setting PEDIR; clearing it releases
-	// the open-drain pin. Data-write callbacks alone miss these transitions.
-	m_usb_gpio_tap = m_maincpu->space(AS_PROGRAM).install_write_tap(
-		0xfffff420, 0xfffff421, "usb_gpio",
-		[this](offs_t, uint16_t &data, uint16_t mem_mask)
-		{
-			if (mem_mask & 0xff00) m_usb->gpio_w(data >> 8);
-		});
 	m_tmp_bitmap = std::make_unique<bitmap_ind16>(6 * 40, 9 * 4);
 
 	// Assume WP# is high: the vendor updater rewrites the boot block
@@ -506,6 +497,10 @@ void alphasmart3k_state::alphasmart3k(machine_config &config)
 	m_maincpu->in_port_e<0>().set(m_usb, FUNC(alphasmart_usb_device::suspend_r));
 	m_maincpu->in_port_e<1>().set(m_usb, FUNC(alphasmart_usb_device::sda_r));
 	m_maincpu->in_port_e<2>().set(m_usb, FUNC(alphasmart_usb_device::scl_r));
+	// Sample both updated GPIO drive levels together: a single register write
+	// can change SDA and SCL without a spurious intermediate START or clock.
+	m_maincpu->out_port_e<1>().set([this](int) { m_usb->gpio_w(m_maincpu->port_e_output()); });
+	m_maincpu->out_port_e<2>().set([this](int) { m_usb->gpio_w(m_maincpu->port_e_output()); });
 	m_maincpu->in_port_f<1>().set(m_usb, FUNC(alphasmart_usb_device::irq_r));
 
 	m_maincpu->in_port_c<0>().set(FUNC(alphasmart3k_state::port_c_r<0>));
