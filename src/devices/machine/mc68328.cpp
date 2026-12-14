@@ -1816,7 +1816,12 @@ u8 mc68328_base_device::pdirqedge_r() // 0x41f
 void mc68328_base_device::pedir_w(u8 data) // 0x420
 {
 	LOGMASKED(LOG_GPIO_E, "%s: pedir_w: PEDIR = %02x\n", machine().describe_context(), data);
+	u8 const changed = m_pedir ^ data;
 	m_pedir = data;
+	if (type() == MC68EZ328)
+		for (int i = 0; i < 8; i++)
+			if (BIT(changed, i))
+				m_out_port_e_cb[i](BIT(port_e_output(), i));
 }
 
 u8 mc68328_base_device::pedir_r() // 0x420
@@ -1831,7 +1836,11 @@ void mc68328_base_device::pedata_w(u8 data) // 0x421
 	m_pedata = data;
 	for (int i = 0; i < 8; i++)
 	{
-		if (BIT(m_pedir & m_pesel, i))
+		if (type() == MC68EZ328)
+		{
+			m_out_port_e_cb[i](BIT(port_e_output(), i));
+		}
+		else if (BIT(m_pedir & m_pesel, i))
 		{
 			m_out_port_e_cb[i](BIT(m_pedata, i));
 		}
@@ -1847,7 +1856,10 @@ u8 mc68328_base_device::pedata_r() // 0x421
 		{
 			if (BIT(m_pedir, i))
 			{
-				data |= m_pedata & (1 << i);
+				// EZ328 reports the pin, including an external low on SDA.
+				bool const high = BIT(m_pedata, i) && (type() != MC68EZ328
+					|| m_in_port_e_cb[i].isunset() || m_in_port_e_cb[i]());
+				data |= high << i;
 			}
 			else if (!m_in_port_e_cb[i].isunset())
 			{
@@ -1878,7 +1890,12 @@ u8 mc68328_base_device::pepuen_r() // 0x422
 void mc68328_base_device::pesel_w(u8 data) // 0x423
 {
 	LOGMASKED(LOG_GPIO_E, "%s: pesel_w: PESEL = %02x\n", machine().describe_context(), data);
+	u8 const changed = m_pesel ^ data;
 	m_pesel = data;
+	if (type() == MC68EZ328)
+		for (int i = 0; i < 8; i++)
+			if (BIT(changed, i))
+				m_out_port_e_cb[i](BIT(port_e_output(), i));
 }
 
 u8 mc68328_base_device::pesel_r() // 0x423
@@ -1895,7 +1912,12 @@ u8 mc68328_base_device::pesel_r() // 0x423
 void mc68328_base_device::pfdir_w(u8 data) // 0x428
 {
 	LOGMASKED(LOG_GPIO_F, "%s: pfdir_w: PFDIR = %02x\n", machine().describe_context(), data);
+	u8 const changed = m_pfdir ^ data;
 	m_pfdir = data;
+	if (type() == MC68EZ328)
+		for (int i = 0; i < 8; i++)
+			if (BIT(changed & m_pfdir & m_pfsel, i))
+				m_out_port_f_cb[i](BIT(m_pfdata, i));
 }
 
 u8 mc68328_base_device::pfdir_r() // 0x428
@@ -1957,7 +1979,12 @@ u8 mc68328_base_device::pfpuen_r() // 0x42a
 void mc68328_base_device::pfsel_w(u8 data) // 0x42b
 {
 	LOGMASKED(LOG_GPIO_F, "%s: pfsel_w: PFSEL = %02x\n", machine().describe_context(), data);
+	u8 const changed = m_pfsel ^ data;
 	m_pfsel = data;
+	if (type() == MC68EZ328)
+		for (int i = 0; i < 8; i++)
+			if (BIT(changed & m_pfdir & m_pfsel, i))
+				m_out_port_f_cb[i](BIT(m_pfdata, i));
 }
 
 u8 mc68328_base_device::pfsel_r() // 0x42b

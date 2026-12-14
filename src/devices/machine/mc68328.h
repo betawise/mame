@@ -110,6 +110,10 @@ public:
 	template <int Line> auto in_port_f() { return m_in_port_f_cb[Line].bind(); }
 	template <int Line> auto in_port_g() { return m_in_port_g_cb[Line].bind(); }
 
+	// GPIO drive levels, with unselected/input pins released high. Board
+	// callbacks can sample the whole port without inventing intermediate edges.
+	u8 port_e_output() const { return ~(m_pedir & m_pesel & ~m_pedata); }
+
 	void port_d_in_w(int state, int bit);
 
 	auto out_spim() { return m_out_spim_cb.bind(); }
