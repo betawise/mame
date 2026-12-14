@@ -497,10 +497,8 @@ void alphasmart3k_state::alphasmart3k(machine_config &config)
 	m_maincpu->in_port_e<0>().set(m_usb, FUNC(alphasmart_usb_device::suspend_r));
 	m_maincpu->in_port_e<1>().set(m_usb, FUNC(alphasmart_usb_device::sda_r));
 	m_maincpu->in_port_e<2>().set(m_usb, FUNC(alphasmart_usb_device::scl_r));
-	// Sample both updated GPIO drive levels together: a single register write
-	// can change SDA and SCL without a spurious intermediate START or clock.
-	m_maincpu->out_port_e<1>().set([this](int) { m_usb->gpio_w(m_maincpu->port_e_output()); });
-	m_maincpu->out_port_e<2>().set([this](int) { m_usb->gpio_w(m_maincpu->port_e_output()); });
+	// Deliver SDA/SCL together so one GPIO write cannot create an extra edge.
+	m_maincpu->out_port_e().set(m_usb, FUNC(alphasmart_usb_device::gpio_w));
 	m_maincpu->in_port_f<1>().set(m_usb, FUNC(alphasmart_usb_device::irq_r));
 
 	m_maincpu->in_port_c<0>().set(FUNC(alphasmart3k_state::port_c_r<0>));

@@ -27,6 +27,7 @@ public:
 	bool connected() const { return vbus && (mode & 0x10); }
 	int irq_r() const { return interrupts == 0; }
 	int sda_r() const { return m_sda && m_slave_sda; }
+	int scl_r() const { return m_scl; }
 	void cable_attach()
 	{
 		// VBUS presence is not a controller or bus reset. Keep the mode

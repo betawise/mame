@@ -21,7 +21,7 @@ public:
 	// The firmware detects the bus-powered USB interface through its I2C
 	// pull-ups. Leaving SDA high without VBUS falsely enters USB mode at boot.
 	int sda_r() { return chip.vbus && chip.sda_r(); }
-	int scl_r() { return chip.vbus; }
+	int scl_r() { return chip.vbus && chip.scl_r(); }
 	int irq_r() { return chip.vbus && chip.irq_r(); }
 	int suspend_r() { return !chip.vbus; }
 	virtual char const *image_interface() const noexcept override { return "alphasmart_usb_socket"; }
