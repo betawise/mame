@@ -36,12 +36,14 @@ Two version updaters known:
 
 #include "emu.h"
 #include "cpu/m68000/m68000.h"
+#include "machine/intelfsh.h"
 #include "machine/mc68328.h"
 #include "machine/nvram.h"
 #include "video/hd44780.h"
 #include "emupal.h"
 #include "screen.h"
 #include "softlist_dev.h"
+#include "util/multibyte.h"
 #include "alphasmart_applet.h"
 #include "alphasmart_usb_socket.h"
 
@@ -77,7 +79,7 @@ public:
 		, m_lcdc(*this, "ks0066_%u", 0U)
 		, m_nvram(*this, "nvram")
 		, m_nvram_base(*this, "nvram", RAM_SIZE, ENDIANNESS_BIG)
-		, m_flash_base(*this, "flash", ROM_SIZE, ENDIANNESS_BIG)
+		, m_flash(*this, "flash_micron")
 		, m_keyboard(*this, "COL.%u", 0)
 		, m_applet(*this, "applet")
 		, m_usb(*this, "usb")
@@ -91,20 +93,19 @@ public:
 	void init_empty_ram(nvram_device &nvram, void *base, size_t size)
 	{
 		memset(base, 0, size);
-		memcpy(base, memregion("maincpu")->base(), 0x400);
-	}
-
-	void init_empty_flash(nvram_device &nvram, void *base, size_t size)
-	{
-		memcpy(base, memregion("maincpu")->base(), size);
+		// The ROM stores bytes in CPU order and the RAM share holds native words.
+		uint8_t const *const rom = memregion("flash_micron")->base();
+		uint16_t *const ram = static_cast<uint16_t *>(base);
+		for (unsigned offset = 0; offset < 0x400; offset += 2)
+			ram[offset / 2] = get_u16be(rom + offset);
 	}
 
 protected:
-	required_device<mc68328_base_device> m_maincpu;
+	required_device<mc68ez328_device> m_maincpu;
 	required_device_array<ks0066_device, 2> m_lcdc;
 	required_device<nvram_device> m_nvram;
 	memory_share_creator<uint16_t> m_nvram_base;
-	memory_share_creator<uint16_t> m_flash_base;
+	required_device<micron_mt28f008b3b_device> m_flash;
 	required_ioport_array<16> m_keyboard;
 	required_device<as3000_applet_device> m_applet;
 	required_device<alphasmart_usb_device> m_usb;
@@ -115,6 +116,8 @@ protected:
 	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
 	void install_applet();
+	uint16_t flash_r(offs_t offset, uint16_t mem_mask);
+	void flash_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 	void alphasmart_palette(palette_device &palette) const;
 	virtual uint32_t screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect);
 
@@ -166,16 +169,22 @@ void alphasmart3k_state::machine_start()
 		});
 	m_tmp_bitmap = std::make_unique<bitmap_ind16>(6 * 40, 9 * 4);
 
+	// Assume WP# is high: the vendor updater rewrites the boot block
+	// after clearing CSA write protection. Board wiring is unverified.
+	// RP# wiring is unknown.
+	m_flash->wp_n_w(1);
+
 	// Hold CPU in reset until flash is ready
 	m_maincpu->set_input_line(INPUT_LINE_RESET, ASSERT_LINE);
 }
 
 void alphasmart3k_state::install_applet()
 {
-	// Flash is stored as native 16-bit words.
+	// Install directly into the flash array, as for a pre-programmed chip.
+	uint8_t *const flash = m_flash->base();
 	m_applet->install(APPLETS_BEGIN, APPLETS_END,
-		[this](uint32_t offset) { return m_flash_base[offset / 2]; },
-		[this](uint32_t offset, uint16_t word) { m_flash_base[offset / 2] = word; },
+		[flash](uint32_t offset) { return get_u16be(flash + offset); },
+		[flash](uint32_t offset, uint16_t word) { put_u16be(flash + offset, word); },
 		false);
 }
 
@@ -201,13 +210,33 @@ void alphasmart3k_state::machine_reset()
 void alphasmart3k_state::main_map(address_map &map)
 {
 	map(0x0000'0000, 0x0003'ffff).ram().share("nvram");
-	// Flash programming is not emulated. The image loader writes directly
-	// to the backing share, while guest command writes leave it intact.
-	map(0x0040'0000, 0x004f'ffff).readonly().nopw().share("flash");
+	// Byte-wide Micron boot flash on CSA, with the high byte at even addresses.
+	map(0x0040'0000, 0x004f'ffff).rw(FUNC(alphasmart3k_state::flash_r), FUNC(alphasmart3k_state::flash_w));
 	map(0x0060'0000, 0x0060'0000).rw(FUNC(alphasmart3k_state::kb_matrixh_r), FUNC(alphasmart3k_state::kb_matrixh_w));
 	// Undecoded aperture used by the SmallROM recovery diagnostic. Let the
 	// DragonBall bus monitor create a real CPU exception/frame, not a ROM patch.
 	map(0x3000'0000, 0x3000'ffff).rw(m_maincpu, FUNC(mc68328_base_device::bus_timeout_r), FUNC(mc68328_base_device::bus_timeout_w));
+}
+
+uint16_t alphasmart3k_state::flash_r(offs_t offset, uint16_t mem_mask)
+{
+	uint16_t data = 0;
+	if (ACCESSING_BITS_8_15)
+		data |= uint16_t(m_flash->read(offset * 2)) << 8;
+	if (ACCESSING_BITS_0_7)
+		data |= m_flash->read(offset * 2 + 1);
+	return data;
+}
+
+void alphasmart3k_state::flash_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	if (m_maincpu->csa_read_only())
+		return;
+
+	if (ACCESSING_BITS_8_15)
+		m_flash->write(offset * 2, data >> 8);
+	if (ACCESSING_BITS_0_7)
+		m_flash->write(offset * 2 + 1, data & 0xff);
 }
 
 INPUT_CHANGED_MEMBER(alphasmart3k_state::kb_irq)
@@ -519,7 +548,8 @@ void alphasmart3k_state::alphasmart3k(machine_config &config)
 	PALETTE(config, "palette", FUNC(alphasmart3k_state::alphasmart_palette), 2);
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0).set_custom_handler(FUNC(alphasmart3k_state::init_empty_ram));
-	NVRAM(config, "flash", nvram_device::DEFAULT_ALL_1).set_custom_handler(FUNC(alphasmart3k_state::init_empty_flash));
+	// Keep the byte-wide image separate from legacy native-word NVRAM.
+	MICRON_MT28F008B3B(config, m_flash);
 	ALPHASMART_APPLET(config, m_applet);
 	ALPHASMART_USB(config, m_usb);
 	m_usb->irq_callback().set(m_maincpu, FUNC(mc68328_base_device::irq5_w));
@@ -528,7 +558,7 @@ void alphasmart3k_state::alphasmart3k(machine_config &config)
 // ROM definitions
 
 ROM_START( asma3k )
-	ROM_REGION( ROM_SIZE, "maincpu", ROMREGION_ERASEFF )
+	ROM_REGION( ROM_SIZE, "flash_micron", ROMREGION_ERASEFF )
 	ROM_LOAD( "smallos3krom.os3kos", SMALLOS_BEGIN, 0x0'3A96, CRC(dbf15afb) SHA1(8c3e631e877b85f453f05905036735c89404a308) )
 	ROM_LOAD( "os3krom.os3kos",      FULLOS_BEGIN,  0x4'0000, CRC(66de6a17) SHA1(7d800836ca69479b9bb05612d138f9c10428a262) )
 	ROM_CONTINUE(                    0x4000, 0x3BF0 )

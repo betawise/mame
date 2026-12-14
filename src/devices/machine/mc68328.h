@@ -1051,6 +1051,8 @@ class mc68ez328_device : public mc68328_base_device
 public:
 	mc68ez328_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
+	bool csa_read_only() const { return BIT(m_csa, CS_RO_BIT); }
+
 protected:
 	// device_t implementation
 	virtual void device_start() override ATTR_COLD;
