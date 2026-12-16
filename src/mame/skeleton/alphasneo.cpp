@@ -21,6 +21,7 @@
 #include "neo_vz_uart.h"
 #include "neo_nor.h"
 #include "neo_isp1763.h"
+#include "neo_isp1161.h"
 #include "neo_usb_function.h"
 #include "neo_usb_link.h"
 #include "imagedev/printer.h"
@@ -106,6 +107,8 @@ private:
     neo::keyboard m_keyboard;
     neo::vz_core m_vz;
     neo::isp1763 m_usb;
+    neo::isp1161 m_legacy_usb;
+    bool m_use_1161 = false;
     neo_usb::usb_function m_printer_function;
     emu_timer *m_clk32_timer=nullptr;
     emu_timer *m_usb_timer=nullptr;
@@ -137,11 +140,22 @@ private:
     u8 vz_read8(u16 reg);
     void vz_write8(u16 reg,u8 value);
     u16 usb_r(offs_t offset,u16 mem_mask=0xffff) {
+        if (m_use_1161) {
+            if (machine().side_effects_disabled()) {
+                auto copy = m_legacy_usb;
+                return copy.read(u16(offset << 1));
+            }
+            return m_legacy_usb.read(u16(offset << 1));
+        }
         const u16 result=m_usb.read(u16(offset<<1));
         update_usb_irq(); // read-to-ack side effects may deassert silicon INT
         return result;
     }
     void usb_w(offs_t offset,u16 data,u16 mem_mask=0xffff) {
+        if (m_use_1161) {
+            if (mem_mask == 0xffff) m_legacy_usb.write(u16(offset << 1), data);
+            return;
+        }
         m_usb.write(u16(offset<<1),data,mem_mask);
         update_usb_irq(); // masked/W1C host and device IRQ register changes
     }
@@ -209,6 +223,10 @@ void alphasneo_state::nvram_seed_flash(nvram_device &,void *base,size_t size) {
 void alphasneo_state::machine_reset() {
     if(!m_firmware_valid)return;
     m_keyboard.reset();m_usb.reset();m_registers.fill(0);
+    // System 3.15 at 41f7d2 interprets these bytes as decimal digits.
+    // Sample once, so flash command modes cannot change the bus mid-transfer.
+    m_use_1161 = 10 * flash_data()[0x414] + flash_data()[0x415] < 14;
+    m_legacy_usb = {};
     m_printer_function=neo_usb::usb_function{};
     m_pd_last_pins=0xff; m_pd_edges=0;
     if (!m_amd_flash)
@@ -321,6 +339,15 @@ TIMER_CALLBACK_MEMBER(alphasneo_state::timer2_compare) {
     m_vz.compare(1);update_vz_irq();timer_schedule(1);
 }
 TIMER_CALLBACK_MEMBER(alphasneo_state::usb_service) {
+    if (m_use_1161) {
+        m_legacy_usb.tick_1ms();
+        m_usb_link->poll([this](u8 op, u8 addr, u8 ep, u8 flags, const u8 *out, u8 *in, u16 length) {
+            return m_legacy_usb.upstream(op, addr, ep, flags, out, in, length);
+        });
+        if (!m_usb_link->online() && m_legacy_usb.vbus())
+            m_legacy_usb.upstream(2, 0, 0, 0, nullptr, nullptr, 0);
+        return;
+    }
     m_usb.tick_1ms(); // Reuse Dana's 1-ms virtual host/root scheduler.
     const bool attached=m_usb_printer->is_open()&&m_usb_printer->is_ready();
     if(attached!=m_usb.host_attached()){
@@ -357,6 +384,21 @@ void alphasneo_state::cpu_space_map(address_map &map) {
     map(0xfffffff0,0xffffffff).r(FUNC(alphasneo_state::irq_vector_r)).umask16(0x00ff);
 }
 u8 alphasneo_state::vz_read8(u16 r) {
+    // Provisional PC cable inputs used by the Neo updater.
+    if (m_use_1161 && r == 0xf409) {
+        // Early SmallROM polls active-low DC INT on PF6 and VBUS on PF1.
+        u8 pins = 0xff;
+        if (m_legacy_usb.irq()) pins &= ~0x40;
+        if (!m_legacy_usb.vbus()) pins &= ~2;
+        u8 const outputs = m_registers[0x408];
+        return (pins & ~outputs) | (m_registers[0x409] & outputs);
+    }
+    if (m_use_1161 && m_legacy_usb.vbus()) {
+        if (r == 0xf429)
+            return 0x7f;
+        if (r == 0xf449)
+            return (m_registers[0x449] | 0x20) & ~2;
+    }
     if(r==0xf419) {
         update_keyboard_irq(false);
         return port_d_pins();
@@ -378,6 +420,10 @@ u8 alphasneo_state::vz_read8(u16 r) {
     return 0xff;
 }
 void alphasneo_state::vz_write8(u16 r,u8 value) {
+    if (m_use_1161 && r == 0xf409) {
+        m_registers[0x409] = value;
+        return;
+    }
     if(r==0xf410 || r==0xf411 || r==0xf408 || r==0xf440) {
         m_registers[r&0xfff]=value;
         m_keyboard.gpio_write(r,value);
@@ -489,7 +535,7 @@ void alphasneo_state::mem_map(address_map &map) {
     map(0x01000000,0x01000001).rw(FUNC(alphasneo_state::lcd_right_r),FUNC(alphasneo_state::lcd_right_w));
     map(0x01008000,0x01008001).rw(FUNC(alphasneo_state::lcd_left_r),FUNC(alphasneo_state::lcd_left_w));
     map(0xfffff000,0xffffffff).rw(FUNC(alphasneo_state::vz_r),FUNC(alphasneo_state::vz_w));
-    // NEO13 original firmware: ISP1763 at Group-D board MMIO, offsets 0x00..0xFF.
+    // Group D: ISP1161 command/data ports or ISP1763 register window.
     // NEO13 USB INT5 is mapped from original firmware IMR/HCINTEN evidence;
     // peripheral packet peers require explicit mounting as in Dana.
     map(0x02000000,0x020000ff).rw(FUNC(alphasneo_state::usb_r),FUNC(alphasneo_state::usb_w));
