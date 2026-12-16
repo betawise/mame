@@ -216,7 +216,10 @@ void alphasneo_state::machine_reset() {
             neo::nor_flash::profile::unknown_readonly);
     if (m_applet->loaded()) {
         if (m_amd_flash || !m_nor.read_only()) {
-            m_applet->install(NEO_APPLETS_BEGIN, NEO_APPLETS_END,
+            // System 3.15 reserves the whole last sector on 2 MiB boards
+            // with a zero revision tens byte (417094..4170e2).
+            const u32 end = m_amd_flash && !flash_data()[0x414] ? 0x1f0000 : NEO_APPLETS_END;
+            m_applet->install(NEO_APPLETS_BEGIN, end,
                 [this](uint32_t offset) { return get_u16be(flash_data() + offset); },
                 [this](uint32_t offset, uint16_t word) {
                     flash_data()[offset] = word >> 8;
