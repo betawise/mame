@@ -756,7 +756,16 @@ ROM_START(asneo)
         CRC(cbb60113) SHA1(30ebd3be9da12186b8f8146b251f0e21b95e74ad))
 ROM_END
 
-#define rom_asneo1 rom_asneo
+// Factory seed for early boards. Existing flashnv images retain their
+// installed SmallROM and therefore their own controller selection.
+ROM_START(asneo1)
+    ROM_REGION(0x46a6,"smallrom",0)
+    ROM_LOAD("smallos3kneorom-2005.os3kos",0,0x46a6,
+        CRC(6d8df5b4) SHA1(8869de01e75a298b07147b4d1928788a91bf92aa))
+    ROM_REGION(0x60800,"system",0)
+    ROM_LOAD("os3kneorom.os3kos",0,0x60800,
+        CRC(cbb60113) SHA1(30ebd3be9da12186b8f8146b251f0e21b95e74ad))
+ROM_END
 
 // These are private *data* variants, not emulator variants or new hardware.
 // The ROMs are constructed outside Git from manufacturer NEO firmware.
@@ -775,7 +784,7 @@ COMP(2004,asneo,0,0,asneo,asneo,alphasneo_state,empty_init,
      "AlphaSmart","AlphaSmart NEO (original update packages)",
      MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
 COMP(2004,asneo1,asneo,0,asneo1,asneo1,alphasneo_state,empty_init,
-     "AlphaSmart","AlphaSmart NEO (2 MiB flash)",
+     "AlphaSmart","AlphaSmart NEO 1 (2 MiB flash, ISP1161)",
      MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
 COMP(2004,asneob,asneo,0,asneo,asneo,alphasneo_state,empty_init,
      "AlphaSmart","AlphaSmart NEO (minimal BOOT virtual NOR)",
