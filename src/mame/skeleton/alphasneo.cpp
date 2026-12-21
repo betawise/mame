@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 static constexpr uint32_t NEO_APPLETS_BEGIN = 0x70000;
@@ -107,8 +108,7 @@ private:
     neo::keyboard m_keyboard;
     neo::vz_core m_vz;
     neo::isp1763 m_usb;
-    neo::isp1161 m_legacy_usb;
-    bool m_use_1161 = false;
+    std::optional<neo::isp1161> m_legacy_usb;
     neo_usb::usb_function m_printer_function;
     emu_timer *m_clk32_timer=nullptr;
     emu_timer *m_usb_timer=nullptr;
@@ -140,20 +140,20 @@ private:
     u8 vz_read8(u16 reg);
     void vz_write8(u16 reg,u8 value);
     u16 usb_r(offs_t offset,u16 mem_mask=0xffff) {
-        if (m_use_1161) {
+        if (m_legacy_usb) {
             if (machine().side_effects_disabled()) {
-                auto copy = m_legacy_usb;
+                auto copy = *m_legacy_usb;
                 return copy.read(u16(offset << 1));
             }
-            return m_legacy_usb.read(u16(offset << 1));
+            return m_legacy_usb->read(u16(offset << 1));
         }
         const u16 result=m_usb.read(u16(offset<<1));
         update_usb_irq(); // read-to-ack side effects may deassert silicon INT
         return result;
     }
     void usb_w(offs_t offset,u16 data,u16 mem_mask=0xffff) {
-        if (m_use_1161) {
-            if (mem_mask == 0xffff) m_legacy_usb.write(u16(offset << 1), data);
+        if (m_legacy_usb) {
+            if (mem_mask == 0xffff) m_legacy_usb->write(u16(offset << 1), data);
             return;
         }
         m_usb.write(u16(offset<<1),data,mem_mask);
@@ -223,10 +223,8 @@ void alphasneo_state::nvram_seed_flash(nvram_device &,void *base,size_t size) {
 void alphasneo_state::machine_reset() {
     if(!m_firmware_valid)return;
     m_keyboard.reset();m_usb.reset();m_registers.fill(0);
-    // System 3.15 at 41f7d2 interprets these bytes as decimal digits.
-    // Sample once, so flash command modes cannot change the bus mid-transfer.
-    m_use_1161 = 10 * flash_data()[0x414] + flash_data()[0x415] < 14;
-    m_legacy_usb = {};
+    if (m_legacy_usb)
+        m_legacy_usb.emplace();
     m_printer_function=neo_usb::usb_function{};
     m_pd_last_pins=0xff; m_pd_edges=0;
     if (!m_amd_flash)
@@ -339,13 +337,13 @@ TIMER_CALLBACK_MEMBER(alphasneo_state::timer2_compare) {
     m_vz.compare(1);update_vz_irq();timer_schedule(1);
 }
 TIMER_CALLBACK_MEMBER(alphasneo_state::usb_service) {
-    if (m_use_1161) {
-        m_legacy_usb.tick_1ms();
+    if (m_legacy_usb) {
+        m_legacy_usb->tick_1ms();
         m_usb_link->poll([this](u8 op, u8 addr, u8 ep, u8 flags, const u8 *out, u8 *in, u16 length) {
-            return m_legacy_usb.upstream(op, addr, ep, flags, out, in, length);
+            return m_legacy_usb->upstream(op, addr, ep, flags, out, in, length);
         });
-        if (!m_usb_link->online() && m_legacy_usb.vbus())
-            m_legacy_usb.upstream(2, 0, 0, 0, nullptr, nullptr, 0);
+        if (!m_usb_link->online() && m_legacy_usb->vbus())
+            m_legacy_usb->upstream(2, 0, 0, 0, nullptr, nullptr, 0);
         return;
     }
     m_usb.tick_1ms(); // Reuse Dana's 1-ms virtual host/root scheduler.
@@ -385,15 +383,15 @@ void alphasneo_state::cpu_space_map(address_map &map) {
 }
 u8 alphasneo_state::vz_read8(u16 r) {
     // Provisional PC cable inputs used by the Neo updater.
-    if (m_use_1161 && r == 0xf409) {
+    if (m_legacy_usb && r == 0xf409) {
         // Early SmallROM polls active-low DC INT on PF6 and VBUS on PF1.
         u8 pins = 0xff;
-        if (m_legacy_usb.irq()) pins &= ~0x40;
-        if (!m_legacy_usb.vbus()) pins &= ~2;
+        if (m_legacy_usb->irq()) pins &= ~0x40;
+        if (!m_legacy_usb->vbus()) pins &= ~2;
         u8 const outputs = m_registers[0x408];
         return (pins & ~outputs) | (m_registers[0x409] & outputs);
     }
-    if (m_use_1161 && m_legacy_usb.vbus()) {
+    if (m_legacy_usb && m_legacy_usb->vbus()) {
         if (r == 0xf429)
             return 0x7f;
         if (r == 0xf449)
@@ -420,7 +418,7 @@ u8 alphasneo_state::vz_read8(u16 r) {
     return 0xff;
 }
 void alphasneo_state::vz_write8(u16 r,u8 value) {
-    if (m_use_1161 && r == 0xf409) {
+    if (m_legacy_usb && r == 0xf409) {
         m_registers[0x409] = value;
         return;
     }
@@ -738,6 +736,7 @@ void alphasneo_state::asneo(machine_config &cfg) {
         .set_custom_handler(FUNC(alphasneo_state::nvram_seed_flash));
 }
 void alphasneo_state::asneo1(machine_config &cfg) {
+    m_legacy_usb.emplace();
     AMD_29LV160DB_16BIT(cfg,m_amd_flash);
     // Load flashnv after the chip initializes its array. Keeping the driver
     // NVRAM device also preserves the existing flashnv path.
@@ -756,8 +755,6 @@ ROM_START(asneo)
         CRC(cbb60113) SHA1(30ebd3be9da12186b8f8146b251f0e21b95e74ad))
 ROM_END
 
-// Factory seed for early boards. Existing flashnv images retain their
-// installed SmallROM and therefore their own controller selection.
 ROM_START(asneo1)
     ROM_REGION(0x46a6,"smallrom",0)
     ROM_LOAD("smallos3kneorom-2005.os3kos",0,0x46a6,
@@ -781,10 +778,10 @@ ROM_START(asneow)
 ROM_END
 } // anonymous namespace
 COMP(2004,asneo,0,0,asneo,asneo,alphasneo_state,empty_init,
-     "AlphaSmart","AlphaSmart NEO (original update packages)",
+     "AlphaSmart","AlphaSmart NEO 2",
      MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
 COMP(2004,asneo1,asneo,0,asneo1,asneo1,alphasneo_state,empty_init,
-     "AlphaSmart","AlphaSmart NEO 1 (2 MiB flash, ISP1161)",
+     "AlphaSmart","AlphaSmart NEO",
      MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
 COMP(2004,asneob,asneo,0,asneo,asneo,alphasneo_state,empty_init,
      "AlphaSmart","AlphaSmart NEO (minimal BOOT virtual NOR)",
