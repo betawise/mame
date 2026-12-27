@@ -81,8 +81,8 @@ public:
          m_usb_printer(*this,"usbprinter"),m_usb_link(*this,"usbcomputer"),
          m_rows(*this,"ROW%u",0U),m_nor_config(*this,"NOR_PROFILE"),
          m_amd_flash(*this,"amdflash"),m_flash_nvram(*this,"flashnv"),m_ram_nvram(*this,"ramnv"),m_applet(*this,"applet") {}
-    void asneo(machine_config &cfg);
-    void asneo1(machine_config &cfg);
+    void asmaneo2(machine_config &cfg);
+    void asmaneo(machine_config &cfg);
     INPUT_CHANGED_MEMBER(key_changed);
 protected:
     virtual void machine_start() override ATTR_COLD;
@@ -186,24 +186,12 @@ void alphasneo_state::machine_start() {
     m_compare_timers[0]=timer_alloc(FUNC(alphasneo_state::timer1_compare),this);
     m_compare_timers[1]=timer_alloc(FUNC(alphasneo_state::timer2_compare),this);
     std::string error;
-    // Single NEO driver, interchangeable private ROM sets. The original
-    // asneo set still imports the two authentic update packages. BOOT/WRITER
-    // sets load an assembled 4 MiB virtual NOR image, never a physical dump.
-    if (auto *image=memregion("flashrom")) {
-        m_firmware_valid=(image->bytes()==m_flash_seed.size() &&
-            neo::firmware::be32(image->base())==0x0007fff0 &&
-            neo::firmware::be32(image->base()+4)==0x0040042a);
-        if(m_firmware_valid)
-            std::copy_n(image->base(),image->bytes(),m_flash_seed.begin());
-        else error="Invalid NEO full-flash test image size or reset vectors";
-    } else {
-        auto *small=memregion("smallrom");
-        auto *system=memregion("system");
-        m_firmware_valid=(small && system &&
-            neo::firmware::install_small(small->base(),small->bytes(),m_flash_seed,error));
-        if(m_firmware_valid)
-            m_firmware_valid=neo::firmware::install_system(system->base(),system->bytes(),m_flash_seed,error);
-    }
+    auto *small=memregion("smallrom");
+    auto *system=memregion("system");
+    m_firmware_valid=(small && system &&
+        neo::firmware::install_small(small->base(),small->bytes(),m_flash_seed,error));
+    if(m_firmware_valid)
+        m_firmware_valid=neo::firmware::install_system(system->base(),system->bytes(),m_flash_seed,error);
     if(!m_firmware_valid) {
         logerror("NEO_FIRMWARE_IMPORT_FAIL %s\n",error.c_str());
         // No fake reset vector or fabricated successful OS boot.
@@ -538,7 +526,7 @@ void alphasneo_state::mem_map(address_map &map) {
     // peripheral packet peers require explicit mounting as in Dana.
     map(0x02000000,0x020000ff).rw(FUNC(alphasneo_state::usb_r),FUNC(alphasneo_state::usb_w));
 }
-static INPUT_PORTS_START( asneo )
+static INPUT_PORTS_START( asmaneo2 )
     PORT_START("NOR_PROFILE")
     PORT_CONFNAME(0x01,0x00,"NEO NOR device candidate")
     PORT_CONFSETTING(0x00,"Unknown device (array read-only)")
@@ -689,13 +677,13 @@ static INPUT_PORTS_START( asneo )
     PORT_BIT(0x80, IP_ACTIVE_LOW, IPT_KEYBOARD) PORT_NAME("N [0x7f, HID 0x11]") PORT_CODE(KEYCODE_N) PORT_CHANGED_MEMBER(DEVICE_SELF,FUNC(alphasneo_state::key_changed),0)
 INPUT_PORTS_END
 
-static INPUT_PORTS_START( asneo1 )
-    PORT_INCLUDE(asneo)
+static INPUT_PORTS_START( asmaneo )
+    PORT_INCLUDE(asmaneo2)
     PORT_MODIFY("NOR_PROFILE")
     PORT_BIT(0x01, IP_ACTIVE_LOW, IPT_UNUSED)
 INPUT_PORTS_END
 
-void alphasneo_state::asneo(machine_config &cfg) {
+void alphasneo_state::asmaneo2(machine_config &cfg) {
     // Reuse Dana VZ UARTs and optical SIR/serial byte-stream peers. No peer mounted by default.
     for(unsigned n=0;n<2;++n) {
         NEO_VZ_UART(cfg,m_uart[n]);
@@ -735,7 +723,7 @@ void alphasneo_state::asneo(machine_config &cfg) {
     NVRAM(cfg,"flashnv",nvram_device::DEFAULT_ALL_1)
         .set_custom_handler(FUNC(alphasneo_state::nvram_seed_flash));
 }
-void alphasneo_state::asneo1(machine_config &cfg) {
+void alphasneo_state::asmaneo(machine_config &cfg) {
     m_legacy_usb.emplace();
     AMD_29LV160DB_16BIT(cfg,m_amd_flash);
     // Both 2005 programmers compare the full autoselect value with 0020:2249.
@@ -744,10 +732,10 @@ void alphasneo_state::asneo1(machine_config &cfg) {
     // Load flashnv after the chip initializes its array. Keeping the driver
     // NVRAM device also preserves the existing flashnv path.
     m_amd_flash->nvram_enable_backup(false);
-    asneo(cfg);
+    asmaneo2(cfg);
 }
 
-ROM_START(asneo)
+ROM_START(asmaneo2)
     // Files are user-provided update packages, not a complete physical NOR dump.
     // Checksums are metadata only; private binaries are never published here.
     ROM_REGION(0x581a,"smallrom",0)
@@ -758,7 +746,7 @@ ROM_START(asneo)
         CRC(cbb60113) SHA1(30ebd3be9da12186b8f8146b251f0e21b95e74ad))
 ROM_END
 
-ROM_START(asneo1)
+ROM_START(asmaneo)
     ROM_REGION(0x46a6,"smallrom",0)
     ROM_LOAD("smallos3kneorom-2005.os3kos",0,0x46a6,
         CRC(6d8df5b4) SHA1(8869de01e75a298b07147b4d1928788a91bf92aa))
@@ -767,28 +755,10 @@ ROM_START(asneo1)
         CRC(cbb60113) SHA1(30ebd3be9da12186b8f8146b251f0e21b95e74ad))
 ROM_END
 
-// These are private *data* variants, not emulator variants or new hardware.
-// The ROMs are constructed outside Git from manufacturer NEO firmware.
-ROM_START(asneob)
-    ROM_REGION(0x400000,"flashrom",0)
-    ROM_LOAD("os3k_neo_min_boot.bin",0,0x400000,
-        CRC(7321c03f) SHA1(8b556e1dda4588b9380fbf895ece11c52c7f18f8))
-ROM_END
-ROM_START(asneow)
-    ROM_REGION(0x400000,"flashrom",0)
-    ROM_LOAD("os3k_neo_min_writer.bin",0,0x400000,
-        CRC(7099ffa9) SHA1(334b867183acf6f537823ddd4aa6743fe3d2dd8e))
-ROM_END
 } // anonymous namespace
-COMP(2004,asneo,0,0,asneo,asneo,alphasneo_state,empty_init,
+COMP(2004,asmaneo2,0,0,asmaneo2,asmaneo2,alphasneo_state,empty_init,
      "AlphaSmart","AlphaSmart NEO 2",
      MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
-COMP(2004,asneo1,asneo,0,asneo1,asneo1,alphasneo_state,empty_init,
+COMP(2004,asmaneo,asmaneo2,0,asmaneo,asmaneo,alphasneo_state,empty_init,
      "AlphaSmart","AlphaSmart NEO",
-     MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
-COMP(2004,asneob,asneo,0,asneo,asneo,alphasneo_state,empty_init,
-     "AlphaSmart","AlphaSmart NEO (minimal BOOT virtual NOR)",
-     MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
-COMP(2004,asneow,asneo,0,asneo,asneo,alphasneo_state,empty_init,
-     "AlphaSmart","AlphaSmart NEO (minimal WRITER virtual NOR)",
      MACHINE_NOT_WORKING | MACHINE_NO_SOUND_HW)
