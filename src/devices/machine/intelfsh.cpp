@@ -297,6 +297,12 @@ amd_29lv160db_16bit_device::amd_29lv160db_16bit_device(const machine_config &mco
 	m_cfi_data = cfi;
 }
 
+// Compatible x16 bottom-boot variant. Keep the existing CFI and timing model.
+void amd_29lv160db_16bit_device::set_st_identification()
+{
+	m_maker_id = MFG_ST;
+}
+
 amd_29lv200t_device::amd_29lv200t_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
 	: intelfsh8_device(mconfig, AMD_29LV200T, tag, owner, clock, 0x40000, MFG_AMD, 0x3b) { m_has_reset_pin = true; }
 
@@ -622,7 +628,7 @@ uint32_t intelfsh_device::read_full(uint32_t address)
 				case 4: data = 0; break;
 			}
 		}
-		else if (m_maker_id == MFG_ST)
+		else if (m_maker_id == MFG_ST && m_device_id != 0x2249)
 		{
 			switch (address & 0xff)
 			{
@@ -790,7 +796,7 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 	//logerror( "intelflash_write( %u : %08x, %08x )\n", m_flash_mode, address, data );
 
 	address += m_bank << 16;
-	const bool amd_lv160db = m_maker_id == MFG_AMD && m_device_id == 0x2249;
+	const bool lv160db = (m_maker_id == MFG_AMD || m_maker_id == MFG_ST) && m_device_id == 0x2249;
 
 	switch( m_flash_mode )
 	{
@@ -817,9 +823,9 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 			break;
 		case 0x90:
 			// TODO: W640GB also needs this path
-			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || amd_lv160db || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) ) // reset from fast mode (when fast mode is enabled)
+			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || lv160db || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) ) // reset from fast mode (when fast mode is enabled)
 				m_flash_mode = FM_FAST_RESET;
-			else if (!amd_lv160db) // Am29LV160DB requires an unlock sequence.
+			else if (!lv160db) // Am29LV160DB requires an unlock sequence.
 				m_flash_mode = FM_READID;
 			break;
 		case 0x40:
@@ -829,7 +835,7 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 		case 0x50:  // clear status reg
 			if (((m_maker_id == MFG_SST && m_device_id == 0x61) || (m_maker_id == MFG_AMD && m_device_id == 0x20)) && (m_flash_mode == FM_NORMAL))
 				logerror("Invalid flash mode byte %x\n", data & 0xff);
-			else if (m_maker_id == MFG_ST && (address & 0xfff) == 0xaaa)
+			else if (m_maker_id == MFG_ST && !lv160db && (address & 0xfff) == 0xaaa)
 				m_flash_mode = FM_WORDPROGRAM1;
 			else
 			{
@@ -858,7 +864,7 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 			m_flash_mode = FM_READSTATUS;
 			break;
 		case 0xa0: // fast program (fast mode must be enabled)
-			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || amd_lv160db || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) )
+			if ( m_fast_mode && (m_maker_id == MFG_FUJITSU || lv160db || (m_maker_id == MFG_ST && (m_device_id == 0x22ed || m_device_id == 0x227e))) )
 			{
 				m_flash_mode = FM_BYTEPROGRAM;
 			}
@@ -1129,7 +1135,7 @@ void intelfsh_device::write_full(uint32_t address, uint32_t data)
 			}
 			else if(m_bot_boot_sector && base < (64*1024))
 			{
-				if (m_maker_id == MFG_ST)
+				if (m_maker_id == MFG_ST && m_device_id != 0x2249)
 				{
 					memset(&m_data[base & ~0x1fff], 0xff, 8 * 1024);
 					m_erase_sector = address & ((m_bits == 16) ? ~0xfff : ~0x1fff);

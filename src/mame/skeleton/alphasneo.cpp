@@ -738,6 +738,9 @@ void alphasneo_state::asneo(machine_config &cfg) {
 void alphasneo_state::asneo1(machine_config &cfg) {
     m_legacy_usb.emplace();
     AMD_29LV160DB_16BIT(cfg,m_amd_flash);
+    // Both 2005 programmers compare the full autoselect value with 0020:2249.
+    // Physical cache observations establish only the low word.
+    m_amd_flash->set_st_identification();
     // Load flashnv after the chip initializes its array. Keeping the driver
     // NVRAM device also preserves the existing flashnv path.
     m_amd_flash->nvram_enable_backup(false);

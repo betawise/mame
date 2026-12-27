@@ -481,6 +481,7 @@ class amd_29lv160db_16bit_device : public intelfsh16_device
 {
 public:
 	amd_29lv160db_16bit_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0);
+	void set_st_identification();
 };
 
 class sharp_lh28f016s_16bit_device : public intelfsh16_device
