@@ -2291,6 +2291,13 @@ def generate_source_from_code(code, gen_mode):
                     source.append("\tm_inst_substate = 0;")
                 if ci[0] == "next_stop":
                     source.append("\tdebugger_wait_hook();")
+                    # MCU handlers have an additional internal event boundary.
+                    if (gen_mode & GEN.full) and not (gen_mode & (GEN.mcu | GEN.m68008)):
+                        source.append("\t// Repeat STOP in four-cycle units up to the next scheduler event.")
+                        source.append("\t// Check both the sampled interrupt and the newly loaded SR.")
+                        source.append("\tif(m_icount > 0 && !m_next_state && !m_int_next_state && !m_post_run &&")
+                        source.append("\t   (m_sr & (SR_S | SR_T)) == SR_S && m_ird == 0x4e72 && m_ipc == m_pc - 2 && !debugger_enabled())")
+                        source.append("\t\tm_icount = -((-m_icount) & 3);")
                 if ci[0] == "next_trace":
                     source.append("\tif(m_sr & SR_T)")
                     source.append("\t\tm_next_state = S_TRACE;")

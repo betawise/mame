@@ -94498,6 +94498,11 @@ void m68000_device::stop_i16u_df() // 4e72 ffff
 	m_icount -= 2;
 	m_inst_state = m_next_state ? m_next_state : m_decode_table[m_ird];
 	debugger_wait_hook();
+	// Repeat STOP in four-cycle units up to the next scheduler event.
+	// Check both the sampled interrupt and the newly loaded SR.
+	if(m_icount > 0 && !m_next_state && !m_int_next_state && !m_post_run &&
+	   (m_sr & (SR_S | SR_T)) == SR_S && m_ird == 0x4e72 && m_ipc == m_pc - 2 && !debugger_enabled())
+		m_icount = -((-m_icount) & 3);
 	return;
 }
 

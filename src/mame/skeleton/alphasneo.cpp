@@ -107,13 +107,14 @@ private:
     void nvram_seed_flash(nvram_device &device,void *base,size_t bytes);
     neo::keyboard m_keyboard;
     neo::vz_core m_vz;
+    u8 m_irq_levels=0;
     neo::isp1763 m_usb;
     std::optional<neo::isp1161> m_legacy_usb;
     neo_usb::usb_function m_printer_function;
     emu_timer *m_clk32_timer=nullptr;
     emu_timer *m_usb_timer=nullptr;
     std::array<emu_timer *,2> m_compare_timers{};
-    void update_vz_irq();
+    void update_vz_irq(bool force=false);
     void update_usb_irq();
     void update_keyboard_irq(bool transition);
     u8 port_d_pins();
@@ -169,6 +170,7 @@ private:
     void palette_init(palette_device &palette) const;
 };
 void alphasneo_state::machine_start() {
+    save_item(NAME(m_irq_levels));
     m_sram.assign(0x80000,0);
     if (!m_amd_flash)
         m_flash.assign(neo::nor_flash::size_bytes,0xff);
@@ -246,7 +248,7 @@ void alphasneo_state::machine_reset() {
     m_clk32_timer->adjust(attotime::from_hz(neo::vz_core::xtal_hz),0,
         attotime::from_hz(neo::vz_core::xtal_hz));
     m_usb_timer->adjust(attotime::from_msec(1),0,attotime::from_msec(1));
-    update_vz_irq();
+    update_vz_irq(true);
     // SmallROM mirror is needed for the actual 68k reset vector fetch.
     std::copy_n(flash_data(),0x100,m_sram.begin());
 }
@@ -277,9 +279,20 @@ INPUT_CHANGED_MEMBER(alphasneo_state::key_changed) {
     // per-letter interrupt shims and no keyboard polling timer.
     update_keyboard_irq(true);
 }
-void alphasneo_state::update_vz_irq() {
-    for(unsigned level=1;level<=6;++level)
-        m_cpu->set_input_line(level,m_vz.irq_at_level(level)?ASSERT_LINE:CLEAR_LINE);
+void alphasneo_state::update_vz_irq(bool force) {
+    // Aggregate shared sources after masking and ILCR routing. Each call to
+    // set_input_line queues a scheduler event, even for an unchanged level.
+    u8 levels=0;
+    if(m_vz.active()) {
+        for(unsigned level=1;level<=6;++level)
+            if(m_vz.irq_at_level(level))
+                levels |= 1U << level;
+    }
+    u8 const changed=force ? 0x7e : (levels ^ m_irq_levels);
+    m_irq_levels=levels;
+    for(unsigned level=1;level<=6 && changed;++level)
+        if(BIT(changed,level))
+            m_cpu->set_input_line(level,BIT(levels,level)?ASSERT_LINE:CLEAR_LINE);
 }
 void alphasneo_state::update_usb_irq() {
     // NEO13 original firmware unmasks only VZ external INT5 (IMR
